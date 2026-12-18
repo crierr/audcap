@@ -244,7 +244,6 @@ func rec(_ args: [String]) {
     ]
     if useSys {
         desc[kAudioAggregateDeviceTapListKey] = [[kAudioSubTapUIDKey: tapUID, kAudioSubTapDriftCompensationKey: false]]
-        desc[kAudioAggregateDeviceTapAutoStartKey] = true
     }
     var agg = AudioObjectID(kAudioObjectUnknown)
     check(AudioHardwareCreateAggregateDevice(desc as CFDictionary, &agg), "AudioHardwareCreateAggregateDevice")
