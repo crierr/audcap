@@ -4,12 +4,14 @@ Record system audio and the microphone at the same time into an `.m4a` (AAC, ste
 
 System audio comes from a Core Audio process tap (all processes, stereo mixdown). The tap and the mic sit in one private aggregate device (the mic is drift-compensated against the output device clock), and one IOProc mixes them. Nothing is installed and no default device changes; the aggregate and tap disappear when audcap exits.
 
-## Build
+## Install
 
 ```sh
-swift build -c release
-cp .build/release/audcap /usr/local/bin/   # optional
+./install.sh              # release build, copied to ~/.local/bin
+./install.sh /usr/local/bin   # or another directory on PATH
 ```
+
+Rerun it to update.
 
 ## Usage
 
