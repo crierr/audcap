@@ -79,7 +79,7 @@ Exit codes: 0 ok, 1 runtime error, 2 usage error.
 `plugin/` is a Claude Code plugin for driving audcap from a session (it needs the CLI installed above; it builds nothing):
 
 - **`/audcap`** (listed as `/audcap:audcap`): a skill only you can start; Claude never starts a recording on its own. `/audcap` or `/audcap start` records mic + system audio to the default path, `/audcap system only`, `/audcap mic only`, `/audcap mic off`, `/audcap sys toggle`, `/audcap status`, `/audcap stop` (prints the finished file; ask for a transcript to hand it to a transcription skill).
-- **A band above the prompt** while a recording runs, whoever started it: `● REC 03:12  mic ON ▃▅▂  sys OFF ···  · 2026-12-18-191502.m4a`. It checks for `$TMPDIR/audcap.pid` once a second and runs `audcap status --json` only while that exists, so idle sessions spawn nothing. If `audcap` is not on PATH it shows a one-line hint instead.
+- **A band above the prompt** while a recording runs, whoever started it: `● REC 03:12  mic ON ▁▃▅▂▁ MacBook Pro Microphone  sys OFF ·····  · 2026-12-18-191502.m4a` (five-bar level histories, newest on the right, and the input device's name, shortened with … on a narrow terminal). It checks for `$TMPDIR/audcap.pid` once a second and runs `audcap status --json` only while that exists, so idle sessions spawn nothing. If `audcap` is not on PATH it shows a one-line hint instead.
 
 Install from this checkout (a local marketplace, read straight from this folder):
 
@@ -88,7 +88,7 @@ claude plugin marketplace add ~/src/audcap
 claude plugin install audcap@audcap
 ```
 
-After editing `plugin/`, run `/reload-plugins` in a session. Remove it with `claude plugin uninstall audcap@audcap` and `claude plugin marketplace remove audcap`. Tests: `claude plugin test plugin`.
+After editing `plugin/`, bump `version` in `plugin/.claude-plugin/plugin.json` and run `claude plugin update audcap@audcap`, then `/reload-plugins` (the installed copy is a snapshot in the plugin cache, keyed by version: `/reload-plugins` alone re-reads that snapshot, not this folder). Remove it with `claude plugin uninstall audcap@audcap` and `claude plugin marketplace remove audcap`. Tests: `claude plugin test plugin`.
 
 ## Permissions
 

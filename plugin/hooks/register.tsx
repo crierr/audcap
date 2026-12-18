@@ -6,7 +6,7 @@ import type { AudcapSource, AudcapStatus, AudcapView } from '../types'
 const view = atom({ plugin: 'audcap', key: 'view' } as const, null)
 
 const BARS = '▁▂▃▄▅▆▇█'
-const HISTORY = 3
+const HISTORY = 5
 const MISSING_RECHECK_TICKS = 30
 
 // -60..0 dBFS onto the bar glyphs; below -60 (incl. -120 digital silence) is '·'.
@@ -21,7 +21,15 @@ export function clock(s: number) {
   return (h ? `${h}:` : '') + `${pad((s % 3600) / 60)}:${pad(s % 60)}`
 }
 
+// Newest on the right; a short history is padded on the left with silence so a gauge is always HISTORY bars.
 const push = (levels: number[], db: number | null | undefined) => [...levels, db ?? -120].slice(-HISTORY)
+const gauge = (levels: number[]) => [...Array(Math.max(0, HISTORY - levels.length)).fill(-120), ...levels].map(bar).join('')
+
+// The longest device name that fits `room` columns, ending in … when cut; '' when not even 1 char + … fits.
+export function fit(name: string, room: number) {
+  if (name.length <= room) return name
+  return room >= 2 ? `${name.slice(0, room - 1)}…` : ''
+}
 
 let busy = false
 let missing = false
@@ -92,7 +100,12 @@ export const register: Register = on => {
         </Box>
       )
     }
-    const src = (name: string, s: AudcapSource | null, levels: number[]) =>
+    // Width of the row with every gauge drawn and no device name; the name gets what is left (and its leading space).
+    const row = (name: string, s: AudcapSource | null) =>
+      s === null || s.state === 'absent' ? `  ${name} —` : `  ${name} ${s.state.toUpperCase()} ${'·'.repeat(HISTORY)}`
+    const fixed = `● REC ${clock(v.elapsed)}${row('mic', v.mic)}${row('sys', v.sys)}  · ${v.file}`.length
+    const micDevice = v.mic?.state === 'absent' || !v.mic?.device ? '' : fit(v.mic.device, e.props.bodyColumns - fixed - 1)
+    const src = (name: string, s: AudcapSource | null, levels: number[], device = '') =>
       s === null || s.state === 'absent'
         ? [<Text key={name} dimColor>{`  ${name} —`}</Text>]
         : [
@@ -100,13 +113,14 @@ export const register: Register = on => {
             s.state === 'on'
               ? <Text key={`${name}-state`} color="success">ON</Text>
               : <Text key={`${name}-state`} dimColor>OFF</Text>,
-            <Text key={`${name}-level`} dimColor={s.state !== 'on'}>{` ${levels.map(bar).join('')}`}</Text>,
+            <Text key={`${name}-level`} dimColor={s.state !== 'on'}>{` ${gauge(levels)}`}</Text>,
+            ...(device ? [<Text key={`${name}-device`}>{` ${device}`}</Text>] : []),
           ]
     return (
       <Box>
         <Text key="dot" color="error">● </Text>
         <Text key="rec" bold>{`REC ${clock(v.elapsed)}`}</Text>
-        {src('mic', v.mic, v.micLevels)}
+        {src('mic', v.mic, v.micLevels, micDevice)}
         {src('sys', v.sys, v.sysLevels)}
         <Text key="file" dimColor>{`  · ${v.file}`}</Text>
       </Box>

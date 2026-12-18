@@ -9,9 +9,9 @@ const BAND = {
   props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 100, scroll: { offset: 0, bodyRows: 10 }, view: {} },
 } as const
 
-const REC = (mic: string, micDb: number) => ({
+const REC = (mic: string, micDb: number, device = 'MacBook Pro Microphone') => ({
   recording: true, pid: 1, file: '/Users/me/Documents/audcap/2026-12-18-191502.m4a', elapsed_s: 192,
-  mic: { state: mic, device: 'MacBook Pro Microphone', level_dbfs: micDb },
+  mic: { state: mic, device, level_dbfs: micDb },
   sys: { state: 'off', device: 'MacBook Pro Speakers', level_dbfs: -120 },
 })
 
@@ -29,8 +29,8 @@ function world(on: On) {
   return w
 }
 
-async function band($: Engine) {
-  const ui = await $.ui.mount(BAND)
+async function band($: Engine, bodyColumns = 100) {
+  const ui = await $.ui.mount({ ...BAND, props: { ...BAND.props, bodyColumns } })
   const texts = await ui.findAll({ type: 'Text' })
   await ui.unmount()
   return texts.map(t => t.text).join('')
@@ -54,13 +54,33 @@ test('recording: live row, updates on mic off, gone after stop', async ($, on) =
   await start($)
   w.pid = true
   for (const db of [-45, -20, -5]) { w.status = REC('on', db); await clock.advance(1000) }
-  expect(await band($)).toBe('● REC 03:12  mic ON ▃▆█  sys OFF ···  · 2026-12-18-191502.m4a')
+  expect(await band($)).toBe('● REC 03:12  mic ON ··▃▆█ MacBook Pro Microphone  sys OFF ·····  · 2026-12-18-191502.m4a')
   w.status = REC('off', -120)
   await clock.advance(1000)
-  expect(await band($)).toMatch(/mic OFF ▆█·/)
+  expect(await band($)).toMatch(/mic OFF ·▃▆█· /)
   w.pid = false
   await clock.advance(1000)
   expect(await band($)).toBe('')
+})
+
+test('five bars, newest right, and the input device name shortened to fit', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on)
+  await start($)
+  w.pid = true
+  for (const db of [-60, -50, -40, -30, -20, -10, -2]) { w.status = REC('on', db, 'Yeti Nano'); await clock.advance(1000) }
+  // Seven samples: only the last five are drawn.
+  expect(await band($)).toBe('● REC 03:12  mic ON ▃▅▆▇█ Yeti Nano  sys OFF ·····  · 2026-12-18-191502.m4a')
+  // A long name is cut with … to the room left, and nothing else is cut.
+  w.status = REC('on', -2, 'Aggregate Device (Yeti Nano + BlackHole 2ch)')
+  await clock.advance(1000)
+  const long = await band($, 140)
+  expect(long).toMatch(/mic ON \S{5} Aggregate Device \(Yeti Nano \+ BlackHole 2ch\)  sys OFF ·····  · 2026-12-18-191502\.m4a$/)
+  const cut = await band($, 100)
+  expect(cut.length).toBe(100)
+  expect(cut).toMatch(/Aggregate Device \(Yeti Nano[^]*…  sys OFF ·····  · 2026-12-18-191502\.m4a$/)
+  // A terminal narrower than the bare row: the name goes first, the rest stays.
+  expect(await band($, 60)).toBe('● REC 03:12  mic ON ▅▆▇██  sys OFF ·····  · 2026-12-18-191502.m4a')
 })
 
 test('missing binary: a hint, dropped once installed', async ($, on) => {
