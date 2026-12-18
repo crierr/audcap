@@ -72,13 +72,13 @@ async function startDetached($: EngineInterface) {
   throw new Error(`did not start: ${String(log).trim().split('\n').pop() || 'no output'}`)
 }
 
-// Start if idle, else stop: the text of /rec and the band's stop button.
+// Start if idle, else stop: the text of /rec and the band's stop button, and a note (the full path) for the model.
 async function startStop($: EngineInterface) {
   const s = await status($)
   if (s === null) throw new Error('audcap not on PATH: run ~/src/audcap/install.sh')
   const text = s.recording ? `saved ${await audcap($, ['stop'], 35_000)}` : `recording to ${(await startDetached($)).file}`
   await refresh($)
-  return text
+  return { text, note: `audcap: ${text.replace(/^saved /, 'recording stopped, saved to ').replace(/^recording to /, 'recording started, writing to ')}` }
 }
 
 function refresh($: EngineInterface) {
@@ -137,7 +137,8 @@ export const register: Register = on => {
 
   on('command.run', { command: 'rec' }, async $ => {
     try {
-      return { text: await startStop($), isTextDisplayOnly: true }
+      const { text, note } = await startStop($)
+      return { text, context: [note], isTextDisplayOnly: true }
     } catch (err) {
       return { text: `audcap: ${(err as Error).message}`, isTextDisplayOnly: true }
     }
@@ -182,7 +183,9 @@ export const register: Register = on => {
         {src('sys', v.sys, v.sysLevels)}
         <Text key="file" dimColor>{`  · ${v.file}`}</Text>
         <Text key="stop-gap">{'  '}</Text>
-        <Button key="stop" label="stop recording" plain onPress={() => startStop($).then(t => $.ui.toast(t), (err: Error) => $.ui.toast(`audcap: ${err.message}`))}>
+        <Button key="stop" label="stop recording" plain onPress={() => startStop($).then(
+          ({ text, note }) => { $.ui.toast(text); return $.session.append({ message: { type: 'user', content: [{ type: 'text', text: note }] } }) }, // no model turn: the note rides the next request
+          (err: Error) => $.ui.toast(`audcap: ${err.message}`))}>
           <Text dimColor>■ stop</Text>
         </Button>
       </Box>

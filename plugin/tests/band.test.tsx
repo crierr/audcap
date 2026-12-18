@@ -20,8 +20,9 @@ const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isSt
 // The world beneath: a pidfile that may exist (and the recorder's state file, as of the mock clock), and an audcap
 // that answers `status` or isn't there.
 function world(on: On, clock: MockClock) {
-  const w = { pid: false, status: { recording: false } as object | null, runs: 0, argvs: [] as string[][], toasts: [] as string[], stale: false }
+  const w = { pid: false, status: { recording: false } as object | null, runs: 0, argvs: [] as string[][], toasts: [] as string[], notes: [] as string[], stale: false }
   on('command.register', (_$, e) => ({ value: { command: e.name } }))
+  on('session.append', (_$, e, next) => { w.notes.push(...e.message.content.map(c => (c as { text: string }).text)); return next(e) })
   on('ui.toast', (_$, e) => { w.toasts.push(e.text); return { value: undefined } })
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('env.get', () => ({ value: '/t/' }))
@@ -151,12 +152,15 @@ test('/rec starts a detached recorder when idle, stops it when recording', async
   await start($)
   const started = await rec($)
   expect(started.text).toBe('recording to /Users/me/Documents/audcap/2026-12-18-191502.m4a')
+  expect(started.context).toEqual(['audcap: recording started, writing to /Users/me/Documents/audcap/2026-12-18-191502.m4a'])
   const sh = w.argvs.find(a => a[0] === '/bin/sh')!
   expect(sh[2]).toMatch(/^\/usr\/bin\/perl -MPOSIX -e 'POSIX::setsid\(\); exec @ARGV' audcap rec <\/dev\/null >\/dev\/null 2>>"\$\{TMPDIR:-\/tmp\/\}audcap\.log" &$/)
   await clock.advance(250)
   expect(await band($)).toMatch(/^● REC/)
   const stopped = await rec($)
   expect(stopped.text).toBe('saved /Users/me/Documents/audcap/2026-12-18-191502.m4a')
+  expect(stopped.context).toEqual(['audcap: recording stopped, saved to /Users/me/Documents/audcap/2026-12-18-191502.m4a'])
+  expect(stopped.isTextDisplayOnly).toBe(true)
   expect(await band($)).toBe('')
 })
 
@@ -172,6 +176,7 @@ test('the stop button stops and toasts the path', async ($, on) => {
   await ui.unmount()
   expect(w.argvs.some(a => a[1] === 'stop')).toBe(true)
   expect(w.toasts).toEqual(['saved /Users/me/Documents/audcap/2026-12-18-191502.m4a'])
+  expect(w.notes).toEqual(['audcap: recording stopped, saved to /Users/me/Documents/audcap/2026-12-18-191502.m4a'])
 })
 
 test('/rec with audcap missing says so', async ($, on) => {
