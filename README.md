@@ -19,8 +19,10 @@ Rerun it to update.
 audcap rec                                 # mic (default input) + system audio, to the default path (below)
 audcap rec -o meeting.m4a                  # same, to a file of your choice
 audcap rec -o out.m4a --mic "Yeti Nano"    # pick a mic by name or UID
-audcap rec -o out.m4a --no-mic             # system audio only
-audcap rec -o out.m4a --no-sys             # mic only
+audcap rec -o out.m4a --mute mic           # system audio only, mic recorded but off (`audcap mic on` later)
+audcap rec -o out.m4a --mute sys           # mic only, system audio off until `audcap sys on`
+audcap rec -o out.m4a --no-mic             # never open the mic (no Microphone permission needed)
+audcap rec -o out.m4a --no-sys             # never tap system audio
 
 audcap devices                             # list inputs and outputs (* = system default)
 audcap mic on|off|toggle                   # control the running recorder
@@ -46,7 +48,7 @@ The directory is created if missing. With `-o` nothing is created.
  "sys": {"state": "off", "device": "MacBook Pro Speakers", "level_dbfs": -120.0}}
 ```
 
-`state` is `on`, `off` or `absent` (started with `--no-mic`/`--no-sys`; then `device` and `level_dbfs` are `null`). `level_dbfs` is the peak of the last ~1 s, as in the TTY gauge (-120 is digital silence), and is reported even while the source is off. The recorder rewrites `$TMPDIR/audcap.state.json` every ~200 ms for this.
+`state` is `on`, `off` (including a source started with `--mute`) or `absent` (started with `--no-mic`/`--no-sys`, so `mic on`/`sys on` can't turn it on; then `device` and `level_dbfs` are `null`). `level_dbfs` is the peak of the last ~1 s, as in the TTY gauge (-120 is digital silence), and is reported even while the source is off. The recorder rewrites `$TMPDIR/audcap.state.json` every ~200 ms for this.
 
 - Muting writes silence, so the timeline stays continuous.
 - `rec` refuses to overwrite an existing file.
@@ -78,8 +80,9 @@ Exit codes: 0 ok, 1 runtime error, 2 usage error.
 
 `plugin/` is a Claude Code plugin for driving audcap from a session (it needs the CLI installed above; it builds nothing):
 
-- **`/audcap`** (listed as `/audcap:audcap`): a skill only you can start; Claude never starts a recording on its own. `/audcap` or `/audcap start` records mic + system audio to the default path, `/audcap system only`, `/audcap mic only`, `/audcap mic off`, `/audcap sys toggle`, `/audcap status`, `/audcap stop` (prints the finished file; ask for a transcript to hand it to a transcription skill).
-- **A band above the prompt** while a recording runs, whoever started it: `● REC 03:12  mic ON ▁▃▅▂▁ MacBook Pro Microphone  sys OFF ·····  · 2026-12-18-191502.m4a` (five-bar level histories, newest on the right, and the input device's name, shortened with … on a narrow terminal). It checks for `$TMPDIR/audcap.pid` once a second and runs `audcap status --json` only while that exists, so idle sessions spawn nothing. If `audcap` is not on PATH it shows a one-line hint instead.
+- **`/audcap`** (listed as `/audcap:audcap`): a skill only you can start; Claude never starts a recording on its own. `/audcap` or `/audcap start` records mic + system audio to the default path, `/audcap system only` (mic recorded but off, so `/audcap mic on` works later), `/audcap mic only` (likewise for system audio), `/audcap mic off`, `/audcap sys toggle`, `/audcap status`, `/audcap stop` (prints the finished file; ask for a transcript to hand it to a transcription skill).
+- **`/rec`**: starts a recording (both sources, default path) if none runs, else stops it, with no model turn; prints the file path or the error. The recorder is started detached (`sh -c 'audcap rec … &'`, log in `$TMPDIR/audcap.log`), so it outlives the command and the session.
+- **A band above the prompt** while a recording runs, whoever started it: `● REC 03:12  mic ON ▁▃▅▂▁ MacBook Pro Microphone  sys OFF ·····  · 2026-12-18-191502.m4a  ■ stop` (five-bar level histories, newest on the right, and the input device's name, shortened with … on a narrow terminal). It checks for `$TMPDIR/audcap.pid` once a second and runs `audcap status --json` only while that exists, so idle sessions spawn nothing. If `audcap` is not on PATH it shows a one-line hint instead. Click `mic …` or `sys …` to toggle that source and `■ stop` to stop (clicks reach the band in the fullscreen terminal); elsewhere focus the band with ctrl+x tab and press `m`, `s` or `x`.
 
 Install from this checkout (a local marketplace, read straight from this folder):
 

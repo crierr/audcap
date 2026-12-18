@@ -21,8 +21,9 @@ Run `command -v audcap`. If it prints nothing, tell the user to run `~/src/audca
 | Arguments | Do |
 | --- | --- |
 | empty, `start`, `rec`, `record` | start (both sources) |
-| `system only`, `sys only`, `no mic` | start with `--no-mic` |
-| `mic only`, `no sys` | start with `--no-sys` |
+| `system only`, `sys only` | start with `--mute mic` (mic recorded but off; `mic on` works later) |
+| `mic only` | start with `--mute sys` |
+| `no mic` / `no sys` (the source must not be opened at all) | start with `--no-mic` / `--no-sys` |
 | `mic <name>` / `with <name>` at start | start with `--mic "<name>"` (name or UID from `audcap devices`) |
 | `stop`, `end`, `finish` | `audcap stop` |
 | `mic on` / `mic off` / `mute mic` / `mic toggle` | `audcap mic on` / `off` / `off` / `toggle` |
@@ -39,7 +40,7 @@ Run `command -v audcap`. If it prints nothing, tell the user to run `~/src/audca
    `$AUDCAP_DIR`, else `dir = ...` in `~/.config/audcap/config`, else `~/Documents/audcap`:
 
    ```sh
-   audcap rec [--no-mic | --no-sys] [--mic "<name>"] 2>/tmp/audcap.log
+   audcap rec [--mute mic | --mute sys | --no-mic | --no-sys] [--mic "<name>"] 2>/tmp/audcap.log
    ```
 
    Never block on it in the foreground: it runs until stopped.
@@ -54,7 +55,7 @@ Run `command -v audcap`. If it prints nothing, tell the user to run `~/src/audca
 ## While recording
 
 - Toggle: `audcap mic on|off|toggle`, `audcap sys on|off|toggle`. Muting writes silence; the timeline stays continuous.
-- Check: `audcap status --json` (`state` is `on`, `off` or `absent`; `level_dbfs` -120 is silence).
+- Check: `audcap status --json` (`state` is `on`, `off` or `absent`, absent only with `--no-*`; `level_dbfs` -120 is silence).
 - If the mic level stays at -120 while `on`, the mic may be muted at the hardware or the wrong input:
   mention `audcap devices` and `--mic`.
 

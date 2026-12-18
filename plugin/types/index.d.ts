@@ -1,4 +1,5 @@
 // What `audcap status --json` prints (see the repo README).
+// state 'absent': started with --no-mic/--no-sys, nothing to toggle.
 export type AudcapSource = { state: 'on' | 'off' | 'absent'; device: string | null; level_dbfs: number | null }
 export type AudcapStatus = {
   recording: boolean

@@ -142,7 +142,8 @@ final class Writer: @unchecked Sendable {
 func usage() -> Never {
     die("""
     usage:
-      audcap rec [-o <file.m4a>] [--no-mic] [--no-sys] [--mic <name|uid>]
+      audcap rec [-o <file.m4a>] [--no-mic] [--no-sys] [--mute mic|sys] [--mic <name|uid>]
+          --mute records the source but starts it off (`audcap mic on` later); --no-* never opens it
           without -o: <dir>/YYYY-MM-DD-HHMMSS.m4a, <dir> = $AUDCAP_DIR, else "dir = <path>"
           in ~/.config/audcap/config, else ~/Documents/audcap
       audcap mic on|off|toggle
@@ -311,7 +312,7 @@ func stopCmd() {
 // MARK: - rec
 
 func rec(_ args: [String]) {
-    var out: String?, useMic = true, useSys = true, micQuery: String?
+    var out: String?, useMic = true, useSys = true, micQuery: String?, muted: Set<String> = []
     var it = args.makeIterator()
     while let a = it.next() {
         switch a {
@@ -319,6 +320,7 @@ func rec(_ args: [String]) {
         case "--no-mic": useMic = false
         case "--no-sys": useSys = false
         case "--mic": micQuery = it.next(); if micQuery == nil { usage() }
+        case "--mute": guard let s = it.next(), s == "mic" || s == "sys" else { usage() }; muted.insert(s)
         default: usage()
         }
     }
@@ -392,8 +394,8 @@ func rec(_ args: [String]) {
     } catch { cleanupDevices(); die("cannot create \(url.path): \(error.localizedDescription)") }
 
     let shared = Shared()
-    shared.micOn.store(useMic, ordering: .relaxed)
-    shared.sysOn.store(useSys, ordering: .relaxed)
+    shared.micOn.store(useMic && !muted.contains("mic"), ordering: .relaxed)
+    shared.sysOn.store(useSys && !muted.contains("sys"), ordering: .relaxed)
     let ring = Ring(frames: Int(rate) * 4)
     let writer = Writer(file: file, ring: ring)
     writer.start()
