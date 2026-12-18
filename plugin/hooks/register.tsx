@@ -1,13 +1,15 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { AudcapSource, AudcapStatus, AudcapView } from '../types'
+import type { AudcapSource, AudcapState, AudcapStatus, AudcapView } from '../types'
 
 const view = atom({ plugin: 'audcap', key: 'view' } as const, null)
 
 const BARS = '▁▂▃▄▅▆▇█'
-const HISTORY = 5
-const MISSING_RECHECK_TICKS = 30
+const HISTORY = 8
+const TICK_MS = 250
+const MISSING_RECHECK_TICKS = 120 // 30 s
+const STALE_MS = 3000 // the recorder rewrites its state file every ~200 ms; older than this means it died
 
 // -60..0 dBFS onto the bar glyphs; below -60 (incl. -120 digital silence) is '·'.
 export function bar(db: number | null) {
@@ -35,6 +37,7 @@ let busy = false
 let missing = false
 let ticks = 0
 let pidfile = ''
+let statefile = ''
 
 // Returns the status, or null when the binary can't be started.
 async function status($: EngineInterface): Promise<AudcapStatus | null> {
@@ -84,41 +87,50 @@ function refresh($: EngineInterface) {
   return tick($).finally(() => { busy = false })
 }
 
+// The recorder's files, read directly (no process): the pidfile says on/off per source, the state file the rest.
 async function tick($: EngineInterface) {
   ticks += 1
-  // Cheap idle path: no recorder writes no pidfile, so no process is spawned.
-  // Only while the binary is missing do we re-run it, every 30 ticks, to drop the hint after install.
-  const hasPid = await $.fs.exists(pidfile).catch(() => false)
-  if (!hasPid && !(missing && ticks % MISSING_RECHECK_TICKS === 0)) {
-    if (!missing && (await read($, view)) !== null) await update($, view, () => null)
-    return
-  }
-  const s = await status($)
-  missing = s === null
   const prev = await read($, view)
-  let next: AudcapView = null
-  if (missing) next = { kind: 'missing' }
-  else if (s?.recording) {
-    const p = prev?.kind === 'rec' ? prev : { micLevels: [], sysLevels: [] }
-    next = {
-      kind: 'rec',
-      elapsed: s.elapsed_s ?? 0,
-      file: (s.file ?? '').split('/').pop() ?? '',
-      mic: s.mic ?? null,
-      sys: s.sys ?? null,
-      micLevels: push(p.micLevels, s.mic?.level_dbfs),
-      sysLevels: push(p.sysLevels, s.sys?.level_dbfs),
-    }
+  const set = async (next: AudcapView) => { if (JSON.stringify(next) !== JSON.stringify(prev)) await update($, view, () => next) }
+  // Cheap idle path: no recorder writes no pidfile, so nothing is read or spawned.
+  // Only while the binary is missing do we re-run it, every 30 s, to drop the hint after install.
+  if (!(await $.fs.exists(pidfile).catch(() => false))) {
+    if (missing && ticks % MISSING_RECHECK_TICKS === 0) missing = (await status($)) === null
+    return set(missing ? { kind: 'missing' } : null)
   }
-  if (JSON.stringify(next) !== JSON.stringify(prev)) await update($, view, () => next)
+  const files = await Promise.all([$.fs.read(pidfile), $.fs.read(statefile)]).catch(() => null)
+  if (files === null) return // the recorder is starting or stopping: the next tick sorts it out
+  const [pid, path = '', flags = ''] = String(files[0]).split('\n')
+  let st: AudcapState
+  try { st = JSON.parse(String(files[1])) } catch { return }
+  if (String(st.pid) !== pid) return // left by an older recorder, or the new one has not written yet
+  if ((await $.clock.now()) - st.updated_at * 1000 > STALE_MS) return set(null) // a pidfile left by a crash
+  const src = (key: 'mic' | 'sys'): AudcapSource | null => {
+    const flag = flags.match(new RegExp(`${key}=(\\S)`))?.[1]
+    const s = st[key]
+    return flag === '-' || !s ? null : { state: flag === '1' ? 'on' : 'off', device: s.device, level_dbfs: s.level_short_dbfs ?? s.level_dbfs }
+  }
+  const p = prev?.kind === 'rec' ? prev : { micLevels: [], sysLevels: [] }
+  const mic = src('mic'), sys = src('sys')
+  await set({
+    kind: 'rec',
+    elapsed: Math.max(0, Math.floor(((await $.clock.now()) - Date.parse(st.started_at)) / 1000)),
+    file: path.split('/').pop() ?? '',
+    mic,
+    sys,
+    micLevels: push(p.micLevels, mic?.level_dbfs),
+    sysLevels: push(p.sysLevels, sys?.level_dbfs),
+  })
 }
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    pidfile = `${((await $.env.get('TMPDIR')) ?? '/tmp/').replace(/\/?$/, '/')}audcap.pid`
+    const tmp = ((await $.env.get('TMPDIR')) ?? '/tmp/').replace(/\/?$/, '/')
+    pidfile = `${tmp}audcap.pid`
+    statefile = `${tmp}audcap.state.json`
     missing = (await status($)) === null
     await update($, view, () => (missing ? { kind: 'missing' } : null))
-    $.clock.every(1000, () => void refresh($))
+    $.clock.every(TICK_MS, () => void refresh($))
     await $.command.register({ name: 'rec', description: 'Start or stop an audcap recording now (no model turn)', immediate: true })
     return next(e)
   })

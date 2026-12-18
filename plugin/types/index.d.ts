@@ -8,6 +8,10 @@ export type AudcapStatus = {
   mic?: AudcapSource
   sys?: AudcapSource
 }
+// What the recorder writes to $TMPDIR/audcap.state.json every ~200 ms (see the repo README). The band reads it
+// 4 times a second: level_short_dbfs is the peak of the last ~300 ms, level_dbfs of the last ~1 s.
+export type StateSource = { device: string | null; level_dbfs: number | null; level_short_dbfs?: number | null }
+export type AudcapState = { pid: number; started_at: string; updated_at: number; mic: StateSource | null; sys: StateSource | null }
 // What the band draws: a recording, the missing-binary hint, or nothing.
 export type AudcapView =
   | { kind: 'rec'; elapsed: number; file: string; mic: AudcapSource | null; sys: AudcapSource | null; micLevels: number[]; sysLevels: number[] }

@@ -456,10 +456,13 @@ func rec(_ args: [String]) {
     var shownPath = outPath
     let startedAt = ISO8601DateFormatter().string(from: Date())
     func writeState() {
+        func peak(_ hist: ArraySlice<Float>) -> Double { Double(String(format: "%.1f", hist.max() ?? -120))! }
+        // level_dbfs: peak of the last ~1 s (what `status` reports). level_short_dbfs: of the last 3 ticks (~300 ms), for the plugin's band.
         func src(_ use: Bool, _ dev: String, _ hist: [Float]) -> [String: Any] {
-            ["device": use ? dev : NSNull(), "level_dbfs": use ? Double(String(format: "%.1f", hist.max() ?? -120))! : NSNull()]
+            ["device": use ? dev : NSNull(), "level_dbfs": use ? peak(hist[...]) : NSNull(),
+             "level_short_dbfs": use ? peak(hist.suffix(3)) : NSNull()]
         }
-        let o: [String: Any] = ["pid": Int(getpid()), "file": url.path, "started_at": startedAt,
+        let o: [String: Any] = ["pid": Int(getpid()), "file": url.path, "started_at": startedAt, "updated_at": Date().timeIntervalSince1970,
                                 "mic": src(useMic, micName, micHist), "sys": src(useSys, outName, sysHist)]
         if let d = try? JSONSerialization.data(withJSONObject: o) { try? d.write(to: URL(fileURLWithPath: statePath), options: .atomic) }
     }
