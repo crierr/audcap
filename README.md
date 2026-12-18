@@ -16,7 +16,8 @@ Rerun it to update.
 ## Usage
 
 ```sh
-audcap rec -o meeting.m4a                  # mic (default input) + system audio
+audcap rec                                 # mic (default input) + system audio, to the default path (below)
+audcap rec -o meeting.m4a                  # same, to a file of your choice
 audcap rec -o out.m4a --mic "Yeti Nano"    # pick a mic by name or UID
 audcap rec -o out.m4a --no-mic             # system audio only
 audcap rec -o out.m4a --no-sys             # mic only
@@ -24,8 +25,28 @@ audcap rec -o out.m4a --no-sys             # mic only
 audcap devices                             # list inputs and outputs (* = system default)
 audcap mic on|off|toggle                   # control the running recorder
 audcap sys on|off|toggle
+audcap status [--json]                     # what the recorder is doing now
 audcap stop                                # finalize, wait, print the file path
 ```
+
+**Default path.** Without `-o` the file is `<dir>/YYYY-MM-DD-HHMMSS.m4a` (local time), and `<dir>` is, in order:
+
+1. the `AUDCAP_DIR` environment variable,
+2. a `dir = <path>` line in `~/.config/audcap/config` (`~` is expanded, blank lines and `#` comments are ignored),
+3. `~/Documents/audcap`.
+
+The directory is created if missing. With `-o` nothing is created.
+
+**Status.** `audcap status --json` prints one JSON object on stdout; `audcap status` prints the same as one line. With no recorder running (or a stale pidfile) it is `{"recording": false}`, exit 0.
+
+```json
+{"recording": true, "pid": 4242, "file": "/Users/me/Documents/audcap/2026-12-18-101500.m4a",
+ "started_at": "2026-12-18T10:15:00Z", "elapsed_s": 72,
+ "mic": {"state": "on", "device": "Yeti Nano", "level_dbfs": -23.4},
+ "sys": {"state": "off", "device": "MacBook Pro Speakers", "level_dbfs": -120.0}}
+```
+
+`state` is `on`, `off` or `absent` (started with `--no-mic`/`--no-sys`; then `device` and `level_dbfs` are `null`). `level_dbfs` is the peak of the last ~1 s, as in the TTY gauge (-120 is digital silence), and is reported even while the source is off. The recorder rewrites `$TMPDIR/audcap.state.json` every ~200 ms for this.
 
 - Muting writes silence, so the timeline stays continuous.
 - `rec` refuses to overwrite an existing file.

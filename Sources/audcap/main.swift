@@ -7,6 +7,9 @@ import Synchronization
 // MARK: - helpers
 
 let pidPath = NSTemporaryDirectory() + "audcap.pid"
+let statePath = NSTemporaryDirectory() + "audcap.state.json" // live data from the recorder, for `status`
+let env = ProcessInfo.processInfo.environment
+let home = env["HOME"] ?? NSHomeDirectory()
 
 func die(_ msg: String, _ code: Int32 = 1) -> Never {
     FileHandle.standardError.write(Data("audcap: \(msg)\n".utf8))
@@ -139,12 +142,40 @@ final class Writer: @unchecked Sendable {
 func usage() -> Never {
     die("""
     usage:
-      audcap rec -o <file.m4a> [--no-mic] [--no-sys] [--mic <name|uid>]
+      audcap rec [-o <file.m4a>] [--no-mic] [--no-sys] [--mic <name|uid>]
+          without -o: <dir>/YYYY-MM-DD-HHMMSS.m4a, <dir> = $AUDCAP_DIR, else "dir = <path>"
+          in ~/.config/audcap/config, else ~/Documents/audcap
       audcap mic on|off|toggle
       audcap sys on|off|toggle
+      audcap status [--json]
       audcap stop
       audcap devices
     """, 2)
+}
+
+/// Directory for default recordings: $AUDCAP_DIR, then `dir = <path>` in ~/.config/audcap/config, then ~/Documents/audcap.
+func defaultDir() -> String {
+    func expand(_ p: String) -> String { p == "~" ? home : p.hasPrefix("~/") ? home + p.dropFirst(1) : p }
+    if let d = env["AUDCAP_DIR"], !d.isEmpty { return expand(d) }
+    if let s = try? String(contentsOfFile: home + "/.config/audcap/config", encoding: .utf8) {
+        for line in s.split(separator: "\n") {
+            let l = line.trimmingCharacters(in: .whitespaces)
+            guard !l.hasPrefix("#"), let eq = l.firstIndex(of: "="), l[..<eq].trimmingCharacters(in: .whitespaces) == "dir" else { continue }
+            let v = l[l.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+            if !v.isEmpty { return expand(v) }
+        }
+    }
+    return home + "/Documents/audcap"
+}
+
+func defaultOutPath() -> String {
+    let dir = defaultDir()
+    do { try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true) }
+    catch { die("cannot create \(dir): \(error.localizedDescription)") }
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "en_US_POSIX")
+    f.dateFormat = "yyyy-MM-dd-HHmmss"
+    return dir + "/" + f.string(from: Date()) + ".m4a"
 }
 
 func devicesCmd() {
@@ -232,6 +263,41 @@ func control(_ src: String, _ action: String) {
     print("\(src) \(want == "1" ? "on" : "off")")
 }
 
+/// Recorder state for `status`: the pidfile (on/off, always current) plus the state file (names, levels, ~200 ms old).
+func statusCmd(_ json: Bool) {
+    guard let p = readPidFile(), alive(p.pid) else {
+        print(json ? "{\"recording\": false}" : "not recording")
+        return
+    }
+    let st = (try? Data(contentsOf: URL(fileURLWithPath: statePath))).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+    let live = (st?["pid"] as? Int) == Int(p.pid) ? st : nil // ignore a state file left by an older recorder
+    let startedAt = live?["started_at"] as? String
+    let started = startedAt.flatMap { ISO8601DateFormatter().date(from: $0) }
+    let elapsed = started.map { max(0, Int(Date().timeIntervalSince($0))) }
+    func src(_ key: String, _ flag: String) -> [String: Any] {
+        let s = live?[key] as? [String: Any]
+        if flag == "-" { return ["state": "absent", "device": NSNull(), "level_dbfs": NSNull()] }
+        return ["state": flag == "1" ? "on" : "off", "device": s?["device"] ?? NSNull(), "level_dbfs": s?["level_dbfs"] ?? NSNull()]
+    }
+    let mic = src("mic", p.mic), sys = src("sys", p.sys)
+    if json {
+        let o: [String: Any] = ["recording": true, "pid": Int(p.pid), "file": p.path, "started_at": startedAt ?? NSNull(),
+                                "elapsed_s": elapsed ?? NSNull(), "mic": mic, "sys": sys]
+        let d = try! JSONSerialization.data(withJSONObject: o, options: [.sortedKeys, .withoutEscapingSlashes])
+        print(String(decoding: d, as: UTF8.self))
+    } else {
+        func part(_ n: String, _ s: [String: Any]) -> String {
+            let st = s["state"] as! String
+            if st == "absent" { return "\(n) absent" }
+            let lvl = (s["level_dbfs"] as? Double).map { String(format: " %.0f dBFS", $0) } ?? ""
+            return "\(n) \(st.uppercased())\(lvl) (\(s["device"] as? String ?? "?"))"
+        }
+        let e = elapsed ?? 0
+        print(String(format: "recording %02d:%02d:%02d pid %d %@ | ", e / 3600, e / 60 % 60, e % 60, p.pid, p.path)
+              + part("mic", mic) + " | " + part("sys", sys))
+    }
+}
+
 func stopCmd() {
     let p = runningRecorder()
     kill(p.pid, SIGTERM)
@@ -256,11 +322,11 @@ func rec(_ args: [String]) {
         default: usage()
         }
     }
-    guard let outPath = out else { usage() }
     if !useMic && !useSys { die("nothing to record (--no-mic and --no-sys)", 2) }
+    if let p = readPidFile(), alive(p.pid) { die("already recording to \(p.path) (pid \(p.pid))") }
+    let outPath = out ?? defaultOutPath()
     let url = URL(fileURLWithPath: outPath).standardizedFileURL
     if FileManager.default.fileExists(atPath: url.path) { die("\(url.path) already exists") }
-    if let p = readPidFile(), alive(p.pid) { die("already recording to \(p.path) (pid \(p.pid))") }
     if useMic && AVCaptureDevice.authorizationStatus(for: .audio) == .denied {
         elog("warning: microphone access is denied for this terminal, mic will be silent")
     }
@@ -386,7 +452,16 @@ func rec(_ args: [String]) {
     var micSilent = 0, tick = 0 // micSilent: consecutive ticks of exact digital silence
     var lastLens: [Int] = [] // visible length of each row as last drawn
     var shownPath = outPath
-    let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+    let startedAt = ISO8601DateFormatter().string(from: Date())
+    func writeState() {
+        func src(_ use: Bool, _ dev: String, _ hist: [Float]) -> [String: Any] {
+            ["device": use ? dev : NSNull(), "level_dbfs": use ? Double(String(format: "%.1f", hist.max() ?? -120))! : NSNull()]
+        }
+        let o: [String: Any] = ["pid": Int(getpid()), "file": url.path, "started_at": startedAt,
+                                "mic": src(useMic, micName, micHist), "sys": src(useSys, outName, sysHist)]
+        if let d = try? JSONSerialization.data(withJSONObject: o) { try? d.write(to: URL(fileURLWithPath: statePath), options: .atomic) }
+    }
+    writeState()
     if home.count > 1 && (shownPath == home || shownPath.hasPrefix(home + "/")) { shownPath = "~" + shownPath.dropFirst(home.count) }
 
     // Escape to put the cursor at the top of the block. After a resize the terminal may have reflowed the old rows
@@ -431,7 +506,7 @@ func rec(_ args: [String]) {
         let err = writer.finish()
         cleanupDevices()
         if interactive { tcsetattr(0, TCSANOW, &origTerm); FileHandle.standardError.write(Data((rewind() + "\u{1B}[J\u{1B}[?25h").utf8)) }
-        unlink(pidPath)
+        unlink(pidPath); unlink(statePath)
         let d = shared.dropped.load(ordering: .relaxed)
         if d > 0 { elog("warning: dropped \(d) frames (writer fell behind)") }
         if let err { die("write failed: \(err.localizedDescription)") }
@@ -486,14 +561,14 @@ func rec(_ args: [String]) {
             checkedLayout = true
             if n != streams { elog("warning: expected \(streams) input buffers, got \(n); channel mapping may be off") }
         }
-        guard interactive else { return }
         let mp = Float(bitPattern: shared.micPeak.exchange(0, ordering: .relaxed))
         let sp = Float(bitPattern: shared.sysPeak.exchange(0, ordering: .relaxed))
         micHist.removeFirst(); micHist.append(dbfs(mp))
         sysHist.removeFirst(); sysHist.append(dbfs(sp))
         micSilent = mp == 0 ? micSilent + 1 : 0
         tick += 1
-        draw()
+        if tick % 2 == 0 { writeState() }
+        if interactive { draw() }
     }
     timer.resume()
     _keepAlive2 = (sources, timer)
@@ -509,6 +584,7 @@ let argv = Array(CommandLine.arguments.dropFirst())
 switch argv.first {
 case "rec": rec(Array(argv.dropFirst()))
 case "mic", "sys": if argv.count == 2 { control(argv[0], argv[1]) } else { usage() }
+case "status": if argv.count == 1 || (argv.count == 2 && argv[1] == "--json") { statusCmd(argv.count == 2) } else { usage() }
 case "stop": stopCmd()
 case "devices": devicesCmd()
 default: usage()
