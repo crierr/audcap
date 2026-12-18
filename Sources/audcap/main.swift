@@ -82,13 +82,13 @@ func runningRecorder() -> PidFile {
     return p
 }
 
-// MARK: - lock-free SPSC ring of stereo interleaved Float32 (RT thread -> writer thread)
+// MARK: - lock-free SPSC ring of mono Float32 (RT thread -> writer thread)
 
 final class Ring: @unchecked Sendable {
     let cap: Int
     let data: UnsafeMutablePointer<Float>
     let w = Atomic<Int>(0), r = Atomic<Int>(0) // monotonic frame counters
-    init(frames: Int) { cap = frames; data = .allocate(capacity: frames * 2); data.initialize(repeating: 0, count: frames * 2) }
+    init(frames: Int) { cap = frames; data = .allocate(capacity: frames); data.initialize(repeating: 0, count: frames) }
 }
 
 final class Shared: @unchecked Sendable {
@@ -124,12 +124,12 @@ final class Writer: @unchecked Sendable {
     }
 
     private func drain() {
-        let L = buf.floatChannelData![0], R = buf.floatChannelData![1]
+        let M = buf.floatChannelData![0]
         while true {
             let r = ring.r.load(ordering: .relaxed), w = ring.w.load(ordering: .acquiring)
             let n = min(w - r, Int(buf.frameCapacity))
             if n == 0 { return }
-            for i in 0..<n { let j = ((r + i) % ring.cap) * 2; L[i] = ring.data[j]; R[i] = ring.data[j + 1] }
+            for i in 0..<n { M[i] = ring.data[(r + i) % ring.cap] }
             buf.frameLength = AVAudioFrameCount(n)
             do { try file.write(from: buf) } catch { self.error = error; failed.store(true, ordering: .relaxed); return }
             ring.r.store(r + n, ordering: .releasing)
@@ -146,6 +146,7 @@ func usage() -> Never {
           --mute records the source but starts it off (`audcap mic on` later); --no-* never opens it
           without -o: <dir>/YYYY-MM-DD-HHMMSS.m4a, <dir> = $AUDCAP_DIR, else "dir = <path>"
           in ~/.config/audcap/config, else ~/Documents/audcap
+          output is mono AAC, 64 kbps unless "bitrate = <bps|Nk>" is set in ~/.config/audcap/config
       audcap mic on|off|toggle
       audcap sys on|off|toggle
       audcap status [--json]
@@ -154,19 +155,31 @@ func usage() -> Never {
     """, 2)
 }
 
+/// Value of `key = value` in ~/.config/audcap/config (first non-empty one), nil if absent.
+func configValue(_ key: String) -> String? {
+    guard let s = try? String(contentsOfFile: home + "/.config/audcap/config", encoding: .utf8) else { return nil }
+    for line in s.split(separator: "\n") {
+        let l = line.trimmingCharacters(in: .whitespaces)
+        guard !l.hasPrefix("#"), let eq = l.firstIndex(of: "="), l[..<eq].trimmingCharacters(in: .whitespaces) == key else { continue }
+        let v = l[l.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+        if !v.isEmpty { return v }
+    }
+    return nil
+}
+
 /// Directory for default recordings: $AUDCAP_DIR, then `dir = <path>` in ~/.config/audcap/config, then ~/Documents/audcap.
 func defaultDir() -> String {
     func expand(_ p: String) -> String { p == "~" ? home : p.hasPrefix("~/") ? home + p.dropFirst(1) : p }
     if let d = env["AUDCAP_DIR"], !d.isEmpty { return expand(d) }
-    if let s = try? String(contentsOfFile: home + "/.config/audcap/config", encoding: .utf8) {
-        for line in s.split(separator: "\n") {
-            let l = line.trimmingCharacters(in: .whitespaces)
-            guard !l.hasPrefix("#"), let eq = l.firstIndex(of: "="), l[..<eq].trimmingCharacters(in: .whitespaces) == "dir" else { continue }
-            let v = l[l.index(after: eq)...].trimmingCharacters(in: .whitespaces)
-            if !v.isEmpty { return expand(v) }
-        }
-    }
-    return home + "/Documents/audcap"
+    return configValue("dir").map(expand) ?? home + "/Documents/audcap"
+}
+
+/// AAC bit rate from `bitrate = <bps | Nk>` in the config file, default 64000.
+func configBitrate() -> Int {
+    guard let v = configValue("bitrate") else { return 64_000 }
+    let k = v.lowercased().hasSuffix("k")
+    if let n = Int(k ? String(v.dropLast()) : v), n > 0 { return k ? n * 1000 : n }
+    die("invalid bitrate \"\(v)\" in ~/.config/audcap/config (use bits per second or a k suffix, e.g. 64000 or 64k)", 2)
 }
 
 func defaultOutPath() -> String {
@@ -326,6 +339,7 @@ func rec(_ args: [String]) {
     }
     if !useMic && !useSys { die("nothing to record (--no-mic and --no-sys)", 2) }
     if let p = readPidFile(), alive(p.pid) { die("already recording to \(p.path) (pid \(p.pid))") }
+    let bitrate = configBitrate()
     let outPath = out ?? defaultOutPath()
     let url = URL(fileURLWithPath: outPath).standardizedFileURL
     if FileManager.default.fileExists(atPath: url.path) { die("\(url.path) already exists") }
@@ -389,9 +403,12 @@ func rec(_ args: [String]) {
     let file: AVAudioFile
     do {
         file = try AVAudioFile(forWriting: url, settings: [
-            AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: rate, AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 192_000,
+            AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: rate, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: bitrate,
         ], commonFormat: .pcmFormatFloat32, interleaved: false)
-    } catch { cleanupDevices(); die("cannot create \(url.path): \(error.localizedDescription)") }
+    } catch {
+        cleanupDevices(); try? FileManager.default.removeItem(at: url) // the path did not exist before, so a half-made file is ours
+        die("cannot create \(url.path) at bitrate \(bitrate) (AAC mono at \(Int(rate)) Hz): \(error.localizedDescription)")
+    }
 
     let shared = Shared()
     shared.micOn.store(useMic && !muted.contains("mic"), ordering: .relaxed)
@@ -400,7 +417,7 @@ func rec(_ args: [String]) {
     let writer = Writer(file: file, ring: ring)
     writer.start()
 
-    // Real-time IOProc: mix the tap and mic into the ring. No allocation, locks or I/O here.
+    // Real-time IOProc: mix the tap and mic (each averaged L/R to mono) into the ring. No allocation, locks or I/O here.
     var procID: AudioDeviceIOProcID?
     check(AudioDeviceCreateIOProcIDWithBlock(&procID, agg, nil) { _, inData, _, _, _ in
         let abl = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inData))
@@ -419,17 +436,16 @@ func rec(_ args: [String]) {
         let n = min(frames, ring.cap - (wi - ri))
         var sp: Float = 0, mp: Float = 0
         for i in 0..<n {
-            var l: Float = 0, r: Float = 0
+            var m: Float = 0
             if let (p, ch, f) = sys, i < f {
                 let a = p[i * ch], b = ch > 1 ? p[i * ch + 1] : a
-                sp = max(sp, abs(a), abs(b)); l += a * sg; r += b * sg
+                sp = max(sp, abs(a), abs(b)); m += (a + b) * 0.5 * sg
             }
             if let (p, ch, f) = mic, i < f {
                 let a = p[i * ch], b = ch > 1 ? p[i * ch + 1] : a
-                mp = max(mp, abs(a), abs(b)); l += a * mg; r += b * mg
+                mp = max(mp, abs(a), abs(b)); m += (a + b) * 0.5 * mg
             }
-            let j = ((wi + i) % ring.cap) * 2
-            ring.data[j] = l; ring.data[j + 1] = r
+            ring.data[(wi + i) % ring.cap] = m
         }
         ring.w.store(wi + n, ordering: .releasing)
         if n < frames { shared.dropped.add(frames - n, ordering: .relaxed) }

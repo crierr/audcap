@@ -1,8 +1,8 @@
 # audcap
 
-Record system audio and the microphone at the same time into an `.m4a` (AAC, stereo) on macOS 15+, without touching your sound devices.
+Record system audio and the microphone at the same time into an `.m4a` (AAC, mono, 64 kbps) on macOS 15+, without touching your sound devices.
 
-System audio comes from a Core Audio process tap (all processes, stereo mixdown). The tap and the mic sit in one private aggregate device (the mic is drift-compensated against the output device clock), and one IOProc mixes them. Nothing is installed and no default device changes; the aggregate and tap disappear when audcap exits.
+System audio comes from a Core Audio process tap (all processes, stereo mixdown, averaged to mono when mixed). The tap and the mic sit in one private aggregate device (the mic is drift-compensated against the output device clock), and one IOProc mixes them. Nothing is installed and no default device changes; the aggregate and tap disappear when audcap exits.
 
 ## Install
 
@@ -38,6 +38,14 @@ audcap stop                                # finalize, wait, print the file path
 3. `~/Documents/audcap`.
 
 The directory is created if missing. With `-o` nothing is created.
+
+**Format.** One channel (L and R of each source averaged, then the two sources summed) at the device's sample rate (typically 48 kHz), AAC at 64 kbps: made for speech and transcription. Set `bitrate = <value>` in `~/.config/audcap/config`, in bits per second or with a `k` suffix (`64000`, `64k`, `96k`); there is no flag or environment variable for it. A value that is not a positive number, or that the AAC encoder rejects for mono at the recording's sample rate, stops `rec` at start with an error naming the value.
+
+```
+# ~/.config/audcap/config
+dir = ~/rec
+bitrate = 64k
+```
 
 **Status.** `audcap status --json` prints one JSON object on stdout; `audcap status` prints the same as one line. With no recorder running (or a stale pidfile) it is `{"recording": false}`, exit 0.
 
