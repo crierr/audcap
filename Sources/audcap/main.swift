@@ -43,7 +43,8 @@ func getString(_ id: AudioObjectID, _ sel: AudioObjectPropertySelector) -> Strin
 }
 
 let system = AudioObjectID(kAudioObjectSystemObject)
-func inputStreamCount(_ dev: AudioObjectID) -> Int { getIDs(dev, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput).count }
+func streamCount(_ dev: AudioObjectID, _ scope: AudioObjectPropertyScope) -> Int { getIDs(dev, kAudioDevicePropertyStreams, scope).count }
+func inputStreamCount(_ dev: AudioObjectID) -> Int { streamCount(dev, kAudioObjectPropertyScopeInput) }
 
 func findMic(_ query: String?) -> AudioObjectID {
     if let q = query {
@@ -142,7 +143,69 @@ func usage() -> Never {
       audcap mic on|off|toggle
       audcap sys on|off|toggle
       audcap stop
+      audcap devices
     """, 2)
+}
+
+func devicesCmd() {
+    let all = getIDs(system, kAudioHardwarePropertyDevices)
+    for (title, scope, sel) in [("inputs", kAudioObjectPropertyScopeInput, kAudioHardwarePropertyDefaultInputDevice),
+                                ("outputs", kAudioObjectPropertyScopeOutput, kAudioHardwarePropertyDefaultOutputDevice)] {
+        let def = getProp(system, sel, AudioObjectID(0))
+        print("\(title):")
+        for d in all where streamCount(d, scope) > 0 {
+            let name = getString(d, kAudioObjectPropertyName) ?? "?"
+            let uid = scope == kAudioObjectPropertyScopeInput ? "  (\(getString(d, kAudioDevicePropertyDeviceUID) ?? "?"))" : ""
+            print("\(d == def ? "*" : " ") \(name)\(uid)")
+        }
+    }
+}
+
+// MARK: - status display
+
+typealias Seg = (text: String, sgr: String)
+
+/// Styled segments cut to `w` visible characters (a cut ends in …); returns the string and its visible length.
+func render(_ segs: [Seg], _ w: Int) -> (String, Int) {
+    var out = "", used = 0
+    for (t, sgr) in segs where used < w {
+        let s = used + t.count > w ? String(t.prefix(max(0, w - used - 1))) + "…" : t
+        out += sgr.isEmpty ? s : "\u{1B}[\(sgr)m\(s)\u{1B}[0m"
+        used += s.count
+    }
+    return (out, used)
+}
+
+/// Cut the middle of `p` with … to fit `budget`, keeping the end (and so the extension).
+func midCut(_ p: String, _ budget: Int) -> String {
+    if p.count <= budget { return p }
+    if budget < 2 { return String(p.prefix(max(0, budget))) }
+    let ext = (p as NSString).pathExtension
+    let tail = min(budget - 1, max(ext.count + 7, budget / 3)), head = budget - 1 - tail
+    return String(p.prefix(head)) + "…" + String(p.suffix(tail))
+}
+
+/// dBFS of a peak; 0 (digital silence) and anything below -120 dB land on -120.
+func dbfs(_ peak: Float) -> Float { 20 * log10(max(peak, 1e-6)) }
+
+/// One gauge cell: 8 block heights over -60...0 dBFS; green below -18, yellow below -6, red above.
+func gaugeCell(_ db: Float) -> Seg {
+    let i = Int(max(0, min(7, ((db + 60) / 60 * 8).rounded(.down))))
+    return (String("▁▂▃▄▅▆▇█".dropFirst(i).prefix(1)), db < -18 ? "32" : db < -6 ? "33" : "31")
+}
+
+func sourceRow(_ name: String, _ used: Bool, _ on: Bool, _ hist: [Float], _ dev: String) -> [Seg] {
+    var r: [Seg] = [("  ", ""), (name, "1"), ("  ", "")]
+    guard used else { return r + [("—    ", "2"), ("not recorded", "2")] }
+    r.append(on ? ("ON ", "32") : ("OFF", "90"))
+    r.append(("  ", ""))
+    r += on ? hist.map(gaugeCell) : [(String(repeating: "·", count: hist.count), "90")]
+    return r + [("   ", ""), (dev, on ? "" : "2")]
+}
+
+func termCols() -> Int {
+    var ws = winsize()
+    return ioctl(2, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0 ? Int(ws.ws_col) : 80
 }
 
 func control(_ src: String, _ action: String) {
@@ -220,6 +283,7 @@ func rec(_ args: [String]) {
     var micIdx = -1, sysIdx = -1, streams = 0
     subs.append([kAudioSubDeviceUIDKey: outUID]) // the output device leads the list either way: it is the clock
     streams += inputStreamCount(outDev)
+    let outName = getString(outDev, kAudioObjectPropertyName) ?? outUID
     var micName = ""
     if useMic {
         let mic = findMic(micQuery)
@@ -301,8 +365,9 @@ func rec(_ args: [String]) {
         }
         ring.w.store(wi + n, ordering: .releasing)
         if n < frames { shared.dropped.add(frames - n, ordering: .relaxed) }
-        shared.sysPeak.store(sp.bitPattern, ordering: .relaxed)
-        shared.micPeak.store(mp.bitPattern, ordering: .relaxed)
+        // peaks accumulate until the UI takes them (exchange), so a 100 ms tick sees the loudest callback
+        if sp > Float(bitPattern: shared.sysPeak.load(ordering: .relaxed)) { shared.sysPeak.store(sp.bitPattern, ordering: .relaxed) }
+        if mp > Float(bitPattern: shared.micPeak.load(ordering: .relaxed)) { shared.micPeak.store(mp.bitPattern, ordering: .relaxed) }
     }, "AudioDeviceCreateIOProcIDWithBlock")
     check(AudioDeviceStart(agg, procID), "AudioDeviceStart")
 
@@ -315,6 +380,39 @@ func rec(_ args: [String]) {
         do { try s.write(toFile: pidPath, atomically: true, encoding: .utf8) } catch { elog("cannot write \(pidPath): \(error)") }
     }
     writePid()
+
+    // Four rows redrawn in place: rewind to the top of the block, rewrite each row, never wider than the terminal.
+    var micHist = [Float](repeating: -120, count: 10), sysHist = micHist
+    var micSilent = 0, tick = 0 // micSilent: consecutive ticks of exact digital silence
+    var lastLens: [Int] = [] // visible length of each row as last drawn
+    var shownPath = outPath
+    let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+    if home.count > 1 && (shownPath == home || shownPath.hasPrefix(home + "/")) { shownPath = "~" + shownPath.dropFirst(home.count) }
+
+    // Escape to put the cursor at the top of the block. After a resize the terminal may have reflowed the old rows
+    // (shortcut: assumes it did, a terminal that does not reflow would be rewound too far).
+    func rewind() -> String {
+        if lastLens.isEmpty { return "" }
+        let c = termCols()
+        let rows = lastLens.reduce(0) { $0 + max(1, ($1 + c - 1) / c) }
+        return "\u{1B}[\(rows)A\r" + (rows == lastLens.count ? "" : "\u{1B}[J")
+    }
+
+    func draw() {
+        let w = termCols() - 1 // the last column stays empty so nothing ever wraps
+        let secs = ring.w.load(ordering: .relaxed) / Int(rate)
+        let muted = useMic && shared.micOn.load(ordering: .relaxed) && micSilent >= 30 // mic ON but 3 s of exact zeros
+        let clock = String(format: " %02d:%02d:%02d  ", secs / 3600, secs / 60 % 60, secs % 60)
+        let rows: [[Seg]] = [
+            [(muted && tick / 5 % 2 == 1 ? " " : "●", "31"), (" REC", "1;31"), (clock, ""), (midCut(shownPath, w - 5 - clock.count), "")],
+            sourceRow("mic", useMic, shared.micOn.load(ordering: .relaxed), micHist, micName),
+            sourceRow("sys", useSys, shared.sysOn.load(ordering: .relaxed), sysHist, outName),
+            [("  [m] mic  [s] sys  [q] stop", "2")],
+        ]
+        let cut = rows.map { render($0, w) }
+        FileHandle.standardError.write(Data((rewind() + cut.map { $0.0 + "\u{1B}[K\n" }.joined()).utf8))
+        lastLens = cut.map { $0.1 }
+    }
 
     func toggle(_ name: String, _ use: Bool, _ flag: borrowing Atomic<Bool>) {
         guard use else { if !interactive { elog("\(name) is not being recorded") }; return }
@@ -332,7 +430,7 @@ func rec(_ args: [String]) {
         AudioDeviceDestroyIOProcID(agg, procID!)
         let err = writer.finish()
         cleanupDevices()
-        if interactive { tcsetattr(0, TCSANOW, &origTerm); FileHandle.standardError.write(Data("\u{1B}[?25h\n".utf8)) }
+        if interactive { tcsetattr(0, TCSANOW, &origTerm); FileHandle.standardError.write(Data((rewind() + "\u{1B}[J\u{1B}[?25h").utf8)) }
         unlink(pidPath)
         let d = shared.dropped.load(ordering: .relaxed)
         if d > 0 { elog("warning: dropped \(d) frames (writer fell behind)") }
@@ -345,7 +443,8 @@ func rec(_ args: [String]) {
     var sources: [DispatchSourceSignal] = []
     for (sig, action) in [(SIGINT, { stop() }), (SIGTERM, { stop() }), (SIGHUP, { stop() }),
                           (SIGUSR1, { toggle("mic", useMic, shared.micOn) }),
-                          (SIGUSR2, { toggle("sys", useSys, shared.sysOn) })] as [(Int32, () -> Void)] {
+                          (SIGUSR2, { toggle("sys", useSys, shared.sysOn) }),
+                          (SIGWINCH, { if interactive { draw() } })] as [(Int32, () -> Void)] {
         signal(sig, SIG_IGN)
         let s = DispatchSource.makeSignalSource(signal: sig, queue: .main)
         s.setEventHandler(handler: action)
@@ -371,17 +470,10 @@ func rec(_ args: [String]) {
         }
         keys.resume()
         _keepAlive = keys
+        FileHandle.standardError.write(Data("\u{1B}[?25l".utf8))
     } else {
-        elog("recording to \(url.path) (mic: \(useMic ? micName : "none"), sys: \(useSys ? "all processes" : "none"), \(Int(rate)) Hz)")
-    }
-
-    func meter(_ use: Bool, _ on: borrowing Atomic<Bool>, _ peak: borrowing Atomic<UInt32>) -> String {
-        guard use else { return "--  " + String(repeating: " ", count: 12) }
-        let p = Float(bitPattern: peak.load(ordering: .relaxed))
-        let db = 20 * log10(max(p, 1e-6))
-        let bars = max(0, min(10, Int((db + 60) / 6)))
-        let st = on.load(ordering: .relaxed) ? "on " : "OFF"
-        return st + " [" + String(repeating: "#", count: bars) + String(repeating: "-", count: 10 - bars) + "]"
+        elog("recording to \(url.path) (mic: \(useMic ? micName : "none"), sys: \(useSys ? "all processes" : "none"), \(Int(rate)) Hz) "
+            + "mic=\"\(useMic ? micName : "-")\" sys=\"\(useSys ? outName : "-")\" rate=\(Int(rate)) file=\(url.path)")
     }
 
     var checkedLayout = false
@@ -395,11 +487,13 @@ func rec(_ args: [String]) {
             if n != streams { elog("warning: expected \(streams) input buffers, got \(n); channel mapping may be off") }
         }
         guard interactive else { return }
-        let secs = ring.w.load(ordering: .relaxed) / Int(rate)
-        let line = String(format: "\u{1B}[?25l\r\u{1B}[2K\u{1B}[31m●\u{1B}[0m REC %02d:%02d:%02d  mic %@  sys %@  [m]ic [s]ys [q]uit",
-                          secs / 3600, secs / 60 % 60, secs % 60,
-                          meter(useMic, shared.micOn, shared.micPeak), meter(useSys, shared.sysOn, shared.sysPeak))
-        FileHandle.standardError.write(Data(line.utf8))
+        let mp = Float(bitPattern: shared.micPeak.exchange(0, ordering: .relaxed))
+        let sp = Float(bitPattern: shared.sysPeak.exchange(0, ordering: .relaxed))
+        micHist.removeFirst(); micHist.append(dbfs(mp))
+        sysHist.removeFirst(); sysHist.append(dbfs(sp))
+        micSilent = mp == 0 ? micSilent + 1 : 0
+        tick += 1
+        draw()
     }
     timer.resume()
     _keepAlive2 = (sources, timer)
@@ -416,5 +510,6 @@ switch argv.first {
 case "rec": rec(Array(argv.dropFirst()))
 case "mic", "sys": if argv.count == 2 { control(argv[0], argv[1]) } else { usage() }
 case "stop": stopCmd()
+case "devices": devicesCmd()
 default: usage()
 }
