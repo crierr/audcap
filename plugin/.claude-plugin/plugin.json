@@ -1,6 +1,6 @@
 {
   "name": "audcap",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Record system audio + mic with the audcap CLI: /audcap skill, /rec to start or stop at once, and a live REC band (click to toggle mic/sys, shows live transcription)",
   "types": "./types/index.d.ts"
 }

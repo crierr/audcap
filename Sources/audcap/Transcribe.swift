@@ -355,7 +355,33 @@ func transcribeLive(lang: String, mode: String, rate: Double, sources: [String],
     let end = Mutex(offset)
     Thread { // blocking reads stay off Swift's thread pool
         let src = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!, chunk = Int(rate / 10)
-        let convs = sources.map { _ in let c = AVAudioConverter(from: src, to: fmt)!; c.primeMethod = .none; return c }
+        let mono16 = AVAudioFormat(standardFormatWithSampleRate: EchoCanceller.rate, channels: 1)!
+        func converter(_ a: AVAudioFormat, _ b: AVAudioFormat) -> AVAudioConverter { let c = AVAudioConverter(from: a, to: b)!; c.primeMethod = .none; return c }
+        func convert(_ c: AVAudioConverter, _ b: AVAudioPCMBuffer) -> AVAudioPCMBuffer {
+            let o = AVAudioPCMBuffer(pcmFormat: c.outputFormat, frameCapacity: AVAudioFrameCount(Double(b.frameLength) * c.outputFormat.sampleRate / c.inputFormat.sampleRate) + 64)!
+            var used = false, err: NSError?
+            c.convert(to: o, error: &err) { _, st in
+                if used { st.pointee = .noDataNow; return nil }
+                used = true; st.pointee = .haveData; return b
+            }
+            return o
+        }
+        func pcm(_ f: AVAudioFormat, _ s: [Float]) -> AVAudioPCMBuffer {
+            let b = AVAudioPCMBuffer(pcmFormat: f, frameCapacity: AVAudioFrameCount(max(1, s.count)))!
+            b.frameLength = AVAudioFrameCount(s.count)
+            for (i, v) in s.enumerated() { b.floatChannelData![0][i] = v }
+            return b
+        }
+        func floats(_ b: AVAudioPCMBuffer) -> [Float] { Array(UnsafeBufferPointer(start: b.floatChannelData![0], count: Int(b.frameLength))) }
+        // the speakers' sound is taken out of the mic only when there is a sys track to know it by
+        let echo = sources.contains("mic") && sources.contains("sys") ? EchoCanceller() : nil
+        let toEcho = [converter(src, mono16), converter(src, mono16)] // mic, sys
+        let convs = sources.map { converter($0 == "mic" && echo != nil ? mono16 : src, fmt) }
+        func feed(_ i: Int, _ b: AVAudioPCMBuffer) {
+            if b.frameLength == 0 { return }
+            let o = convert(convs[i], b)
+            if o.frameLength > 0 { inputs[i].continuation.yield(AnalyzerInput(buffer: o)) }
+        }
         var buf = [Float](repeating: 0, count: chunk * 2), total = 0
         while true {
             var got = 0
@@ -366,20 +392,15 @@ func transcribeLive(lang: String, mode: String, rate: Double, sources: [String],
             }
             let n = got / 8
             if n == 0 { break }
+            let both = [0, 1].map { c in pcm(src, (0..<n).map { buf[$0 * 2 + c] }) } // mic, sys
             for (i, s) in sources.enumerated() {
-                let b = AVAudioPCMBuffer(pcmFormat: src, frameCapacity: AVAudioFrameCount(n))!, c = s == "mic" ? 0 : 1
-                b.frameLength = AVAudioFrameCount(n)
-                for f in 0..<n { b.floatChannelData![0][f] = buf[f * 2 + c] }
-                let o = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(Double(n) * fmt.sampleRate / rate) + 64)!
-                var used = false, err: NSError?
-                convs[i].convert(to: o, error: &err) { _, st in
-                    if used { st.pointee = .noDataNow; return nil }
-                    used = true; st.pointee = .haveData; return b
-                }
-                if o.frameLength > 0 { inputs[i].continuation.yield(AnalyzerInput(buffer: o)) }
+                if s == "mic", let echo {
+                    feed(i, pcm(mono16, echo.push(mic: floats(convert(toEcho[0], both[0])), sys: floats(convert(toEcho[1], both[1])))))
+                } else { feed(i, both[s == "mic" ? 0 : 1]) }
             }
             total += n
         }
+        if let echo, let i = sources.firstIndex(of: "mic") { feed(i, pcm(mono16, echo.finish())) }
         end.withLock { $0 += Double(total) / rate }
         alarm(60) // a wedged engine must not leave this process behind
         inputs.forEach { $0.continuation.finish() }

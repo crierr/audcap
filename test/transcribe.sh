@@ -38,6 +38,22 @@ ok "never overwrites" "grep -q '^error .*already exists' two.out && [[ \$(grep -
 $A _transcribe en-US fast 48000 sys two.txt append < two.pcm > two.out
 ok "appends" "[[ \$(grep -c '^# end' two.txt) == 2 ]] && ! tail -3 two.txt | grep -q ' mic:'"
 
+echo "--- helper alone: the speakers' sound in the mic"
+# args: echo gain, start of the room speaker in s, sys muted (1) or not. sys: a.wav twice; mic: that, 60 ms late with reflections and distortion; and b.wav
+echo_pcm() { perl -e 'sub pcm { open my $f,"<",$_[0]; local $/; my $s=<$f>; unpack("f<*", substr($s, index($s,"data")+8)) } ($g,$at,$mute)=@ARGV; $r=48000;
+  @a=pcm("a.wav"); @x=((0)x$r,@a,(0)x$r,@a,(0)x$r); @b=pcm("b.wav"); srand 1; print pack("q",0);
+  for $i (0..$#x) { $m=1e-4*(rand()-0.5); for ([2880,1],[3300,-0.5],[4100,0.3],[6700,-0.2],[9500,0.1]) { $m+=$g*$_->[1]*$x[$i-$_->[0]] if $i>=$_->[0] }
+    $m+=20*$m**3; $j=$i-$at*$r; $m+=0.3*$b[$j] if $at>=0 && $j>=0 && $j<@b; print pack("f<2",$m,$mute?0:$x[$i]) }' $@ > echo.pcm
+  rm -f echo.txt; $A _transcribe en-US fast 48000 mic,sys echo.txt new < echo.pcm > /dev/null; }
+echo_pcm 0.1 -1 0
+ok "echo alone: nothing under mic, sys whole" "! grep -q ' mic:' echo.txt && [[ \$(grep -c 'sys: .*[Gg]ood morning' echo.txt) -ge 1 ]]"
+echo_pcm 0.1 5 0
+ok "talking over it: under mic, without the echo" "grep ' mic:' echo.txt | grep -q 'delete the old logs' && ! grep ' mic:' echo.txt | grep -qi 'schedule'"
+echo_pcm 0 1 0
+ok "headphones: all words under mic" "grep ' mic:' echo.txt | grep -qi 'I will write down how we can delete the old logs'"
+echo_pcm 0.1 -1 1
+ok "sys muted, speakers on: stays under mic, nothing under sys" "grep -q ' mic:' echo.txt && ! grep -q ' sys:' echo.txt"
+
 echo "--- transcribe <file>"
 mkdir file; cp a.wav file/talk.wav
 ok "prints the path" "[[ \$($A transcribe file/talk.wav --lang en-US) == *file/talk.txt ]]"
