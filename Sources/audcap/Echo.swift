@@ -45,7 +45,7 @@ final class EchoCanceller {
         rows = parts + ahead
         func alloc(_ n: Int) -> P { let p = P.allocate(capacity: n * 257); p.initialize(repeating: 0, count: n * 257); return p }
         xr = alloc(rows); xi = alloc(rows); hr = alloc(parts); hi = alloc(parts); unsure = alloc(parts)
-        for p in 0..<parts { (unsure + p * half).update(repeating: 0.1 * exp(-0.1 * Float(p)), count: half) }
+        for p in 0..<parts { (unsure + p * half).update(repeating: Self.fresh(p), count: half) }
         noise = zero; echo = zero; lastX = block; lastE = block; lastY = block; tail = block
         skip = (ahead + before + 1) * 256
     }
@@ -94,6 +94,9 @@ final class EchoCanceller {
         return V(samples(yr, yi)[B...])
     }
 
+    /// `unsure` for a path nothing is known about, `p` blocks of delay.
+    private static func fresh(_ p: Int) -> Float { 0.1 * exp(-0.1 * Float(p)) }
+
     private func learn(_ m: V) {
         let y = predict(0)
         // y was made without having seen m: with a real echo m holds all of it, with an imagined one (headphones) nothing
@@ -104,8 +107,9 @@ final class EchoCanceller {
         d.withUnsafeMutableBufferPointer { d in
             for p in 0..<parts {
                 let q = (head + p) % rows * half, a = xr + q, b = xi + q, u = unsure + p * half, r = hr + p * half, i = hi + p * half
+                let least = 0.03 * Self.fresh(p) // never quite sure: silence would wear `unsure` down to nothing, and the next sound teach nothing
                 for k in 0..<half {
-                    u[k] = keep2 * u[k] + (1 - keep2) * (r[k] * r[k] + i[k] * i[k])
+                    u[k] = keep2 * u[k] + (1 - keep2) * max(least, r[k] * r[k] + i[k] * i[k])
                     d[k] += u[k] * (a[k] * a[k] + b[k] * b[k])
                 }
             }
