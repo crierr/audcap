@@ -105,19 +105,19 @@ test('eight bars, newest right, sampled 4 times a second without spawning, and t
   await start($)
   w.pid = true
   const runs = w.runs
-  for (const db of [-70, -60, -52, -45, -37, -30, -22, -15, -7, -1]) { w.status = REC('on', db, 'Yeti Nano'); await clock.advance(250) }
+  for (const db of [-70, -60, -52, -45, -37, -30, -22, -15, -7, -1]) { w.status = REC('on', db, 'Table Mic'); await clock.advance(250) }
   // Ten samples in 2.5 s, none by running audcap: only the last eight are drawn.
   expect(w.runs).toBe(runs)
-  expect(await band($)).toBe('● REC 03:12  mic ON ▂▃▄▅▆▇██ Yeti Nano  sys OFF ········  · 2026-12-18-191502.m4a  ■ stop')
+  expect(await band($)).toBe('● REC 03:12  mic ON ▂▃▄▅▆▇██ Table Mic  sys OFF ········  · 2026-12-18-191502.m4a  ■ stop')
   // A long name is cut with … to the room left, and nothing else is cut.
-  const name = 'Aggregate Device (Yeti Nano + BlackHole 2ch)'
+  const name = 'Aggregate Device (Table Mic + BlackHole 2ch)'
   w.status = REC('on', -1, name)
   await clock.advance(250)
   const bare = (await band($, 200)).length - name.length - 1 + KEYS
-  expect(await band($, bare + 1 + name.length)).toMatch(/Aggregate Device \(Yeti Nano \+ BlackHole 2ch\)  sys OFF/)
+  expect(await band($, bare + 1 + name.length)).toMatch(/Aggregate Device \(Table Mic \+ BlackHole 2ch\)  sys OFF/)
   const cut = await band($, bare + name.length)
   expect(cut.length + KEYS).toBe(bare + name.length)
-  expect(cut).toMatch(/Aggregate Device \(Yeti Nano \+ BlackHole 2c…  sys OFF ········  · 2026-12-18-191502\.m4a  ■ stop$/)
+  expect(cut).toMatch(/Aggregate Device \(Table Mic \+ BlackHole 2c…  sys OFF ········  · 2026-12-18-191502\.m4a  ■ stop$/)
   // Narrower: the device name goes, then the file name, then the gauges.
   expect(await band($, bare)).toBe('● REC 03:12  mic ON ▃▄▅▆▇███  sys OFF ········  · 2026-12-18-191502.m4a  ■ stop')
   expect(await band($, bare - 1)).toBe('● REC 03:12  mic ON ▃▄▅▆▇███  sys OFF ········  ■ stop')

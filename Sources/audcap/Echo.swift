@@ -10,7 +10,7 @@ import Accelerate
 /// Doubt keeps the sound: before the echo is learned, or with no echo at all (headphones), the mic passes.
 final class EchoCanceller {
     static let rate = 16000.0
-    // tuned on speech played in a real room (MacBook Pro speakers, Yeti Nano)
+    // tuned on speech played in a real room (laptop speakers, USB desk mic)
     private let B = 256, N = 512          // 16 ms blocks
     private let parts = 16                // echo up to 256 ms after the sound left for the speakers
     private let ahead = 30                // blocks the filter learns in front of the output

@@ -18,7 +18,7 @@ Rerun it to update.
 ```sh
 audcap rec                                 # mic (default input) + system audio, to the default path (below)
 audcap rec -o meeting.m4a                  # same, to a file of your choice
-audcap rec -o out.m4a --mic "Yeti Nano"    # pick a mic by name or UID
+audcap rec -o out.m4a --mic "Table Mic"    # pick a mic by name or UID
 audcap rec -o out.m4a --mute mic           # system audio only, mic recorded but off (`audcap mic on` later)
 audcap rec -o out.m4a --mute sys           # mic only, system audio off until `audcap sys on`
 audcap rec -o out.m4a --no-mic             # never open the mic (no Microphone permission needed)
@@ -30,11 +30,11 @@ audcap sys on|off|toggle
 audcap status [--json]                     # what the recorder is doing now
 audcap stop                                # finalize, wait, print the file path
 
-audcap rec --transcribe ko-KR              # also write finished lines to <recording>.txt (macOS 26+)
-audcap txt on|off|toggle [--lang ko-KR]    # the same, in the middle of a recording
-audcap transcribe <file> [--lang ko-KR]    # an existing recording, to <file>.txt
+audcap rec --transcribe en-US              # also write finished lines to <recording>.txt (macOS 26+)
+audcap txt on|off|toggle [--lang en-US]    # the same, in the middle of a recording
+audcap transcribe <file> [--lang en-US]    # an existing recording, to <file>.txt
 audcap langs                               # languages (* = installed)
-audcap langs add ko-KR                     # download one
+audcap langs add en-US                     # download one
 ```
 
 **Default path.** Without `-o` the file is `<dir>/YYYY-MM-DD-HHMMSS.m4a` (local time), and `<dir>` is, in order:
@@ -52,7 +52,7 @@ The directory is created if missing. With `-o` nothing is created.
 dir = ~/rec
 bitrate = 64k
 # transcription language when none is given; does not turn anything on
-language = ko-KR
+language = en-US
 # every recording: on (in `language`), off, or a language
 transcribe = off
 # fast or accurate
@@ -62,9 +62,9 @@ transcribe_mode = fast
 **Transcription** (optional, macOS 26 or later) uses the speech recognition built into macOS, on this Mac, with no permission prompt. It is off unless you ask for it: `--transcribe`, `audcap txt on`, `t` in the terminal, or `transcribe =` in the config.
 
 ```
-# ko-KR, mic and sys, from 00:00:00
-00:00:04 sys: 안녕하세요 여러분 오늘 회의는 다음 분기 일정에 대해서 이야기 하겠습니다.
-00:00:11 mic: 네, 저는 먼저 서버 비용이 얼마나 늘었는지 확인하고 싶습니다.
+# en-US, mic and sys, from 00:00:00
+00:00:04 sys: Good morning everyone, let's start with the schedule for next quarter.
+00:00:11 mic: Sure, but first I'd like to go over the open questions from last week.
 # end 00:00:33
 ```
 
@@ -80,9 +80,9 @@ transcribe_mode = fast
 ```json
 {"recording": true, "pid": 4242, "file": "/Users/me/Documents/audcap/2026-12-18-101500.m4a",
  "started_at": "2026-12-18T10:15:00Z", "elapsed_s": 72,
- "mic": {"state": "on", "device": "Yeti Nano", "level_dbfs": -23.4},
+ "mic": {"state": "on", "device": "Table Mic", "level_dbfs": -23.4},
  "sys": {"state": "off", "device": "MacBook Pro Speakers", "level_dbfs": -120.0},
- "transcript": {"state": "on", "language": "ko-KR", "file": "/Users/me/Documents/audcap/2026-12-18-101500.txt", "error": null}}
+ "transcript": {"state": "on", "language": "en-US", "file": "/Users/me/Documents/audcap/2026-12-18-101500.txt", "error": null}}
 ```
 
 `transcript.state` is `off`, `starting`, `on`, `stopping` (writing its last lines) or `failed` (then `error` says why). `file` is `null` until this recording has made one.
@@ -98,11 +98,11 @@ transcribe_mode = fast
 
 ```
 ● REC 00:01:12  ~/rec/2026-12-18-weekly-sync-with-platform-team.m4a
-  mic  ON   ▁▂▃▅▆▇▅▃▂▁   Yeti Nano
+  mic  ON   ▁▂▃▅▆▇▅▃▂▁   Table Mic
   sys  OFF  ··········   MacBook Pro Speakers
-  txt  ON   ko-KR  2026-12-18-weekly-sync-with-platform-team.txt
+  txt  ON   en-US  2026-12-18-weekly-sync-with-platform-team.txt
   [m] mic  [s] sys  [t] txt  [q] stop
-  00:01:02 sys: 좋습니다. 그 내용은 금요일 오전 회의에서 다시 확인하겠습니다.
+  00:01:02 sys: Sounds good, we'll come back to that on Friday morning.
 ```
 
 The last rows are the newest finished lines of the transcript, at most three.
@@ -123,7 +123,7 @@ Exit codes: 0 ok, 1 runtime error, 2 usage error.
 
 `plugin/` is a Claude Code plugin for driving audcap from a session (it needs the CLI installed above; it builds nothing):
 
-- **`/audcap`** (listed as `/audcap:audcap`): a skill only you can start; Claude never starts a recording on its own. `/audcap` or `/audcap start` records mic + system audio to the default path, `/audcap system only` (mic recorded but off, so `/audcap mic on` works later), `/audcap mic only` (likewise for system audio), `/audcap mic off`, `/audcap sys toggle`, `/audcap transcribe ko-KR` (start with transcription), `/audcap txt on`, `/audcap status`, `/audcap stop` (prints the finished file; ask for a transcript to hand it to a transcription skill).
+- **`/audcap`** (listed as `/audcap:audcap`): a skill only you can start; Claude never starts a recording on its own. `/audcap` or `/audcap start` records mic + system audio to the default path, `/audcap system only` (mic recorded but off, so `/audcap mic on` works later), `/audcap mic only` (likewise for system audio), `/audcap mic off`, `/audcap sys toggle`, `/audcap transcribe en-US` (start with transcription), `/audcap txt on`, `/audcap status`, `/audcap stop` (prints the finished file; ask for a transcript to hand it to a transcription skill).
 - **`/rec`**: starts a recording (both sources, default path) if none runs, else stops it, with no model turn; prints the file path or the error. The recorder is started detached (`sh -c 'audcap rec … &'`, log in `$TMPDIR/audcap.log`), so it outlives the command and the session. It transcribes if the config says `transcribe = …`; the messages at start and stop then name the language and the transcript.
 - **A band above the prompt** while a recording runs, whoever started it: `● REC 03:12  m: mic ON ▁▃▅▇▅▂▁▁ MacBook Pro Microphone  s: sys OFF ········  t: txt OFF  · 2026-12-18-191502.m4a  x: ■ stop` (eight-bar level histories, one bar per 250 ms with the newest on the right, and the input device's name). Bars are coloured as in the terminal: green, yellow from -18 dBFS, red from -6. A source that is off shows still dots. `txt` is `OFF`, `ON`, `…` (starting or stopping) or a red `ERR`; it is missing only for a recorder without transcription. On a narrow terminal the device name is shortened and then dropped, then the file name, then the gauges. Four times a second it checks for `$TMPDIR/audcap.pid` and, only while that exists, reads it and `$TMPDIR/audcap.state.json` directly, so idle sessions do nothing and recording ones spawn nothing. If `audcap` is not on PATH it shows a one-line hint instead. Click `mic …`, `sys …` or `txt …` to toggle and `■ stop` to stop (clicks reach the band in the fullscreen terminal); elsewhere focus the band with ctrl+x tab and press `m`, `s`, `t` or `x`. A failed toggle shows why.
 - **Asking about the meeting**: when this session starts transcription (the `txt` button, or `/rec` with `transcribe` set in the config), Claude is told the transcript's path, with no model turn. Ask about the meeting and it reads the file, only the new lines after the first time; it does not read it otherwise. Other sessions are not told. What it reads leaves this Mac.
