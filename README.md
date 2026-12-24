@@ -11,11 +11,36 @@ System audio comes from a Core Audio process tap (all processes, stereo mixdown,
 ## Install
 
 ```sh
-./install.sh              # release build, copied to ~/.local/bin
-./install.sh /usr/local/bin   # or another directory on PATH
+curl -fsSL https://raw.githubusercontent.com/crierr/audcap/main/get.sh | sh
 ```
 
-Rerun it to update.
+This downloads the latest release, checks its SHA-256 and puts `audcap` in `~/.local/bin`. For another directory, end the line with `| sh -s -- <dir>`. It needs no sudo and does not edit your shell profile; it tells you if the directory is not on your `PATH`.
+
+**Requirements**
+
+- A Mac with Apple silicon. There is no Intel build.
+- macOS 15 or later to record, macOS 26 or later to transcribe.
+- So far it has run only on macOS 27. macOS 15 and 26 are what it is built for, not tested.
+
+**Or download the zip** (`audcap-macos-arm64.zip`, with its `.sha256`) from the [latest release](https://github.com/crierr/audcap/releases/latest), unpack it and move `audcap` to a directory on your `PATH`. audcap is not signed with an Apple Developer ID and not notarized, so macOS blocks a copy that a browser downloaded. If you trust it, allow it as [Apple describes](https://support.apple.com/en-us/102445):
+
+1. Run `audcap --version` once and dismiss the warning.
+2. Open System Settings › Privacy & Security, scroll down and click **Open Anyway**.
+3. Run `audcap --version` again and click **Open** when the warning comes back.
+
+The `curl` line avoids this: `curl` does not put the quarantine flag on what it downloads, which is what makes macOS check it.
+
+**Or build it** from source, with Xcode 26 or later (built so far only with Xcode 27.3):
+
+```sh
+git clone https://github.com/crierr/audcap && cd audcap
+./install.sh                  # release build, copied to ~/.local/bin
+./install.sh /usr/local/bin   # or another directory you can write to
+```
+
+**Update**: stop any recording, then run the `curl` line again, or `git pull` and `./install.sh`. `audcap --version` says what you have.
+
+**Uninstall**: `rm ~/.local/bin/audcap`, and `rm -r ~/.config/audcap` if you made a config. Your recordings stay where they are (`~/Documents/audcap` by default). The [plugin](#plugin) is removed separately.
 
 ## Usage
 
@@ -39,6 +64,7 @@ audcap txt on|off|toggle [--lang en-US]    # the same, in the middle of a record
 audcap transcribe <file> [--lang en-US]    # an existing recording, to <file>.txt
 audcap langs                               # languages (* = installed)
 audcap langs add en-US                     # download one
+audcap --version
 ```
 
 **Default path.** Without `-o` the file is `<dir>/YYYY-MM-DD-HHMMSS.m4a` (local time), and `<dir>` is, in order:
@@ -133,14 +159,16 @@ Exit codes: 0 ok, 1 runtime error, 2 usage error.
 - **A live transcript panel**, off at the start of every session: the band's `panel` button (`p`) opens and closes it, in this session only. It is docked beside the chat on a fullscreen terminal from 110 columns, else above the prompt. It shows the recording's `.txt` with time, source (`mic` and `sys` in different colours) and text, newest at the bottom. While transcription is starting or on, the line above it names the mode (`live · fast · <file>.txt`); in a narrow panel the file name is cut first. Scroll up and it stays where you are, scroll back to the end and it follows again. It says when transcription is off, starting, has heard nothing yet or failed, and it closes when the recording ends, however it ends (the next recording starts with it closed; the `.txt` stays). Only the newest 300 lines are drawn (the file has all of them). It neither turns transcription on or off nor gives Claude anything: it is for your eyes. The file is read only while the panel is open, and only when it has grown.
 - **Asking about the meeting**: when this session starts transcription (the `txt` button, or `/rec` with `transcribe` set in the config), Claude is told the transcript's path, with no model turn. Ask about the meeting and it reads the file, only the new lines after the first time; it does not read it otherwise. Other sessions are not told. What it reads leaves this Mac.
 
-Install from this checkout (a local marketplace, read straight from this folder):
+Install it from GitHub:
 
 ```sh
-claude plugin marketplace add ~/src/audcap
+claude plugin marketplace add https://github.com/crierr/audcap
 claude plugin install audcap@audcap
 ```
 
-After editing `plugin/`, bump `version` in `plugin/.claude-plugin/plugin.json` and run `claude plugin update audcap@audcap`, then `/reload-plugins` (the installed copy is a snapshot in the plugin cache, keyed by version: `/reload-plugins` alone re-reads that snapshot, not this folder). Remove it with `claude plugin uninstall audcap@audcap` and `claude plugin marketplace remove audcap`. Tests: `claude plugin test plugin`, and `test/transcribe.sh` for transcription in the CLI (silent; needs macOS 26 and the en-US model).
+Update it with `claude plugin marketplace update audcap` and `claude plugin update audcap@audcap`, then restart Claude Code. Remove it with `claude plugin uninstall audcap@audcap` and `claude plugin marketplace remove audcap`.
+
+To work on it, add your checkout instead (`claude plugin marketplace add ./` in its folder), a local marketplace read straight from there. After editing `plugin/`, bump `version` in `plugin/.claude-plugin/plugin.json` and run `claude plugin update audcap@audcap`, then `/reload-plugins` (the installed copy is a snapshot in the plugin cache, keyed by version: `/reload-plugins` alone re-reads that snapshot, not this folder). Tests: `claude plugin test plugin`, and `test/transcribe.sh` for transcription in the CLI (silent; needs macOS 26 and the en-US model). `./release.sh <tag>` builds the release zip, `test/get.sh` tests the installer with it.
 
 ## Permissions
 
@@ -152,3 +180,7 @@ macOS asks the app that runs audcap (your terminal, e.g. Terminal, iTerm, Ghostt
 Transcription needs no permission.
 
 The first recording may wait on these prompts; click Allow and run it again if the file is silent.
+
+## License
+
+[MIT](LICENSE)
