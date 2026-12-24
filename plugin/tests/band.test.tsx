@@ -13,14 +13,17 @@ const REC = (mic: string, micDb: number, device = 'MacBook Pro Microphone') => (
   recording: true, pid: 1, file: '/Users/me/Documents/audcap/2026-12-18-191502.m4a', elapsed_s: 192,
   mic: { state: mic, device, level_dbfs: micDb },
   sys: { state: 'off', device: 'MacBook Pro Speakers', level_dbfs: -120 },
+  transcript: undefined as object | undefined, // as from a recorder without transcription
 })
+const TXT = '/Users/me/Documents/audcap/2026-12-18-191502.txt'
+const transcript = (state: string, file: string | null = TXT, error: string | null = null) => ({ state, language: 'ko-KR', file, error })
 
 const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
 
 // The world beneath: a pidfile that may exist (and the recorder's state file, as of the mock clock), and an audcap
 // that answers `status` or isn't there.
 function world(on: On, clock: MockClock) {
-  const w = { pid: false, status: { recording: false } as object | null, runs: 0, argvs: [] as string[][], toasts: [] as string[], notes: [] as string[], stale: false }
+  const w = { pid: false, status: { recording: false } as object | null, runs: 0, argvs: [] as string[][], toasts: [] as string[], notes: [] as string[], stale: false, onStart: undefined as object | undefined }
   on('command.register', (_$, e) => ({ value: { command: e.name } }))
   on('session.append', (_$, e, next) => { w.notes.push(...e.message.content.map(c => (c as { text: string }).text)); return next(e) })
   on('ui.toast', (_$, e) => { w.toasts.push(e.text); return { value: undefined } })
@@ -33,14 +36,14 @@ function world(on: On, clock: MockClock) {
     if (e.path === '/t/audcap.pid') return { value: `1\n${s.file}\nmic=${flag(s.mic)} sys=${flag(s.sys)}\n` }
     // level_dbfs is the 1 s peak, level_short_dbfs the one the band draws: make them differ so a mix-up shows.
     const src = (x: { device: string; level_dbfs: number }) => ({ device: x.device, level_dbfs: 0, level_short_dbfs: x.level_dbfs })
-    return { value: JSON.stringify({ pid: 1, started_at: new Date(clock.now() - s.elapsed_s * 1000).toISOString(), updated_at: w.stale ? 0 : clock.now() / 1000, mic: src(s.mic), sys: src(s.sys) }) }
+    return { value: JSON.stringify({ pid: 1, started_at: new Date(clock.now() - s.elapsed_s * 1000).toISOString(), updated_at: w.stale ? 0 : clock.now() / 1000, mic: src(s.mic), sys: src(s.sys), transcript: s.transcript }) }
   })
   on('process.run', (_$, e) => {
     w.runs += 1
     w.argvs.push([...e.argv])
     const cmd = e.argv.slice(1).join(' ')
     // A detached start: the recorder comes up; stop: it goes away and prints its path.
-    if (e.argv[0] === '/bin/sh') { w.pid = true; w.status = REC('on', -30); return ok('') }
+    if (e.argv[0] === '/bin/sh') { w.pid = true; w.status = { ...REC('on', -30), transcript: w.onStart }; return ok('') }
     if (cmd === 'stop') { w.pid = false; w.status = { recording: false }; return ok('/Users/me/Documents/audcap/2026-12-18-191502.m4a\n') }
     if (cmd === 'mic toggle' || cmd === 'sys toggle') return ok(`${e.argv[1]} off\n`)
     if (w.status === null) throw new Error('spawn audcap ENOENT')
@@ -185,4 +188,39 @@ test('/rec with audcap missing says so', async ($, on) => {
   w.status = null
   await start($)
   expect((await rec($)).text).toMatch(/not on PATH/)
+})
+
+test('txt mark: on, failed, hidden when off, and counted in the width', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const w = world(on, clock)
+  await start($)
+  w.pid = true
+  const show = async (t: object | undefined, columns?: number) => {
+    w.status = { ...REC('on', -20), transcript: t }
+    await clock.advance(250)
+    return band($, columns)
+  }
+  const without = await show(undefined)
+  expect(without).not.toMatch(/txt/)
+  expect((await show(transcript('off'))).replace(/[·▁-█]/g, '')).toBe(without.replace(/[·▁-█]/g, ''))
+  expect(await show(transcript('starting', null))).toMatch(/ sys OFF ·{8}  txt …  · /)
+  const full = await show(transcript('on'), 200)
+  expect(full).toMatch(/ sys OFF ·{8}  txt ON  · 2026-12-18-191502\.m4a  ■ stop$/)
+  expect((await show(transcript('on'), full.length - 1)).length).toBe(full.length - 1) // the device name gives way
+  expect(await show(transcript('failed', null, 'helper crashed, signal 11'))).toMatch(/  txt ERR  · /)
+  const ui = await $.ui.mount(BAND)
+  expect((await ui.findAll({ type: 'Text' })).find(t => t.text === '  txt ERR')?.props.color).toBe('error')
+  await ui.unmount()
+})
+
+test('start and stop messages carry the transcript', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const w = world(on, clock)
+  await start($)
+  w.onStart = transcript('starting', null)
+  expect((await rec($)).text).toBe('recording to /Users/me/Documents/audcap/2026-12-18-191502.m4a, transcribing (ko-KR)')
+  w.status = { ...REC('on', -20), transcript: transcript('on') }
+  expect((await rec($)).context).toEqual([`audcap: recording stopped, saved to /Users/me/Documents/audcap/2026-12-18-191502.m4a, transcript ${TXT}`])
+  w.onStart = transcript('failed', null, 'needs macOS 26')
+  expect((await rec($)).text).toMatch(/\.m4a, transcription failed: needs macOS 26$/)
 })

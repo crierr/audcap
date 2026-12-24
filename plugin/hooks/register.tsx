@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { AudcapSource, AudcapState, AudcapStatus, AudcapView } from '../types'
+import type { AudcapSource, AudcapState, AudcapStatus, AudcapTranscript, AudcapView } from '../types'
 
 const view = atom({ plugin: 'audcap', key: 'view' } as const, null)
 
@@ -31,6 +31,18 @@ const gauge = (levels: number[]) => [...Array(Math.max(0, HISTORY - levels.lengt
 export function fit(name: string, room: number) {
   if (name.length <= room) return name
   return room >= 2 ? `${name.slice(0, room - 1)}…` : ''
+}
+
+// The transcription mark: nothing when it is off.
+const TXT = { off: '', starting: '…', on: 'ON', stopping: '…', failed: 'ERR' } as const
+
+// What a start or stop message says about the transcript.
+function transcriptNote(t: AudcapTranscript | null | undefined, stopped: boolean) {
+  const parts = []
+  if (t?.file) parts.push(`transcript ${t.file}`)
+  if (t?.state === 'failed') parts.push(`transcription failed: ${t.error}`)
+  else if (!stopped && t && !t.file && t.state !== 'off') parts.push(`transcribing (${t.language})`)
+  return parts.map(p => `, ${p}`).join('')
 }
 
 let busy = false
@@ -76,7 +88,12 @@ async function startDetached($: EngineInterface) {
 async function startStop($: EngineInterface) {
   const s = await status($)
   if (s === null) throw new Error('audcap not on PATH: run ~/src/audcap/install.sh')
-  const text = s.recording ? `saved ${await audcap($, ['stop'], 35_000)}` : `recording to ${(await startDetached($)).file}`
+  let text: string
+  if (s.recording) text = `saved ${await audcap($, ['stop'], 35_000)}${transcriptNote(s.transcript, true)}`
+  else {
+    const now = await startDetached($)
+    text = `recording to ${now.file}${transcriptNote(now.transcript, false)}`
+  }
   await refresh($)
   return { text, note: `audcap: ${text.replace(/^saved /, 'recording stopped, saved to ').replace(/^recording to /, 'recording started, writing to ')}` }
 }
@@ -120,6 +137,7 @@ async function tick($: EngineInterface) {
     sys,
     micLevels: push(p.micLevels, mic?.level_dbfs),
     sysLevels: push(p.sysLevels, sys?.level_dbfs),
+    txt: st.transcript?.state ?? 'off', // absent: a recorder without transcription
   })
 }
 
@@ -158,7 +176,8 @@ export const register: Register = on => {
     // Width of the row with every gauge drawn and no device name; the name gets what is left (and its leading space).
     const row = (name: string, s: AudcapSource | null) =>
       s === null || s.state === 'absent' ? `  ${name} —` : `  ${name} ${s.state.toUpperCase()} ${'·'.repeat(HISTORY)}`
-    const fixed = `● REC ${clock(v.elapsed)}${row('mic', v.mic)}${row('sys', v.sys)}  · ${v.file}  ■ stop`.length
+    const txt = TXT[v.txt] && `  txt ${TXT[v.txt]}`
+    const fixed = `● REC ${clock(v.elapsed)}${row('mic', v.mic)}${row('sys', v.sys)}${txt}  · ${v.file}  ■ stop`.length
     const micDevice = v.mic?.state === 'absent' || !v.mic?.device ? '' : fit(v.mic.device, e.props.bodyColumns - fixed - 1)
     // A press (a click in the fullscreen terminal, or Enter once ctrl+x tab focuses the band) toggles the source.
     const toggle = (name: string) => () =>
@@ -181,6 +200,7 @@ export const register: Register = on => {
         <Text key="rec" bold>{`REC ${clock(v.elapsed)}`}</Text>
         {src('mic', v.mic, v.micLevels, micDevice)}
         {src('sys', v.sys, v.sysLevels)}
+        {txt ? <Text key="txt" color={v.txt === 'failed' ? 'error' : v.txt === 'on' ? 'success' : 'warning'}>{txt}</Text> : null}
         <Text key="file" dimColor>{`  · ${v.file}`}</Text>
         <Text key="stop-gap">{'  '}</Text>
         <Button key="stop" label="stop recording" plain onPress={() => startStop($).then(

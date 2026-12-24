@@ -16,7 +16,7 @@ func die(_ msg: String, _ code: Int32 = 1) -> Never {
     exit(code)
 }
 
-func elog(_ msg: String) { FileHandle.standardError.write(Data("audcap: \(msg)\n".utf8)) }
+func elog(_ msg: String) { fputs("audcap: \(msg)\n", stderr) } // not FileHandle, which throws if stderr is gone or full
 
 func check(_ err: OSStatus, _ what: String) {
     if err != noErr { die("\(what) failed (OSStatus \(err))") }
@@ -61,9 +61,9 @@ func findMic(_ query: String?) -> AudioObjectID {
     return d
 }
 
-// MARK: - pidfile (line 1 pid, line 2 path, line 3 "mic=1 sys=0"; '-' = source not recorded)
+// MARK: - pidfile (line 1 pid, line 2 path, line 3 "mic=1 sys=0 txt=0"; '-' = source not recorded)
 
-struct PidFile { var pid: pid_t; var path: String; var mic: String; var sys: String }
+struct PidFile { var pid: pid_t; var path: String; var mic: String; var sys: String; var txt: String? }
 
 func readPidFile() -> PidFile? {
     guard let s = try? String(contentsOfFile: pidPath, encoding: .utf8) else { return nil }
@@ -72,7 +72,7 @@ func readPidFile() -> PidFile? {
     let kv = Dictionary(uniqueKeysWithValues: l[2].split(separator: " ").compactMap { p -> (String, String)? in
         let x = p.split(separator: "="); return x.count == 2 ? (String(x[0]), String(x[1])) : nil
     })
-    return PidFile(pid: pid, path: l[1], mic: kv["mic"] ?? "-", sys: kv["sys"] ?? "-")
+    return PidFile(pid: pid, path: l[1], mic: kv["mic"] ?? "-", sys: kv["sys"] ?? "-", txt: kv["txt"])
 }
 
 func alive(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 || errno == EPERM }
@@ -143,12 +143,17 @@ func usage() -> Never {
     die("""
     usage:
       audcap rec [-o <file.m4a>] [--no-mic] [--no-sys] [--mute mic|sys] [--mic <name|uid>]
+                 [--transcribe <lang>|on|off]
           --mute records the source but starts it off (`audcap mic on` later); --no-* never opens it
           without -o: <dir>/YYYY-MM-DD-HHMMSS.m4a, <dir> = $AUDCAP_DIR, else "dir = <path>"
           in ~/.config/audcap/config, else ~/Documents/audcap
           output is mono AAC, 64 kbps unless "bitrate = <bps|Nk>" is set in ~/.config/audcap/config
+          --transcribe writes finished lines to <file>.txt while recording (default: "transcribe" in the config, else off)
       audcap mic on|off|toggle
       audcap sys on|off|toggle
+      audcap txt on|off|toggle [--lang <lang>]     live transcription of the running recording
+      audcap transcribe <file> [--lang <lang>]     an existing recording, to <file>.txt
+      audcap langs [add <lang>]                    transcription languages (* = installed), install one
       audcap status [--json]
       audcap stop
       audcap devices
@@ -210,24 +215,53 @@ func devicesCmd() {
 
 typealias Seg = (text: String, sgr: String)
 
-/// Styled segments cut to `w` visible characters (a cut ends in …); returns the string and its visible length.
-func render(_ segs: [Seg], _ w: Int) -> (String, Int) {
-    var out = "", used = 0
-    for (t, sgr) in segs where used < w {
-        let s = used + t.count > w ? String(t.prefix(max(0, w - used - 1))) + "…" : t
-        out += sgr.isEmpty ? s : "\u{1B}[\(sgr)m\(s)\u{1B}[0m"
-        used += s.count
+/// Terminal columns of a character: 2 for Hangul, CJK and emoji, 0 for controls (never printed).
+func cols(_ c: Character) -> Int {
+    let u = c.unicodeScalars.first!
+    switch u.value {
+    case 0..<0x20, 0x7F..<0xA0: return 0
+    case 0x1100...0x115F, 0x2E80...0x303E, 0x3041...0xA4CF, 0xA960...0xA97F, 0xAC00...0xD7A3, 0xF900...0xFAFF,
+         0xFE30...0xFE6F, 0xFF00...0xFF60, 0xFFE0...0xFFE6, 0x20000...0x3FFFD: return 2
+    default: return u.properties.isEmojiPresentation || c.unicodeScalars.contains { $0.value == 0xFE0F } ? 2 : 1
     }
-    return (out, used)
+}
+func cols(_ s: String) -> Int { s.reduce(0) { $0 + cols($1) } }
+
+/// The longest start of `s` that fits `w` columns.
+func fit(_ s: some StringProtocol, _ w: Int) -> String {
+    var used = 0
+    return String(s.prefix { used += cols($0); return used <= w })
 }
 
-/// Cut the middle of `p` with … to fit `budget`, keeping the end (and so the extension).
+/// Styled segments cut to `w` columns (a cut ends in …); returns the string and the width of each character in it.
+func render(_ segs: [Seg], _ w: Int) -> (String, [Int]) {
+    var out = "", widths: [Int] = [], used = 0
+    for (t0, sgr) in segs where used < w {
+        let t = t0.filter { cols($0) > 0 }
+        let s = used + cols(t) > w ? fit(t, w - used - 1) + "…" : t
+        out += sgr.isEmpty ? s : "\u{1B}[\(sgr)m\(s)\u{1B}[0m"
+        widths += s.map { cols($0) }
+        used = s == t ? used + cols(s) : w
+    }
+    return (out, widths)
+}
+
+/// Terminal rows a printed line takes at `c` columns; a wide character that does not fit the last column wraps whole.
+func rowsTaken(_ widths: [Int], _ c: Int) -> Int {
+    var rows = 1, x = 0
+    for w in widths { if x + w > c { rows += 1; x = 0 }; x += w }
+    return rows
+}
+
+/// Cut the middle of `p` with … to fit `budget` columns, keeping the end (and so the extension).
 func midCut(_ p: String, _ budget: Int) -> String {
-    if p.count <= budget { return p }
-    if budget < 2 { return String(p.prefix(max(0, budget))) }
+    if cols(p) <= budget { return p }
+    if budget < 2 { return fit(p, budget) }
     let ext = (p as NSString).pathExtension
-    let tail = min(budget - 1, max(ext.count + 7, budget / 3)), head = budget - 1 - tail
-    return String(p.prefix(head)) + "…" + String(p.suffix(tail))
+    let tail = min(budget - 1, max(cols(ext) + 7, budget / 3)), head = budget - 1 - tail
+    var used = 0
+    let end = p.reversed().prefix { used += cols($0); return used <= tail }.count
+    return fit(p, head) + "…" + String(p.suffix(end))
 }
 
 /// dBFS of a peak; 0 (digital silence) and anything below -120 dB land on -120.
@@ -248,9 +282,24 @@ func sourceRow(_ name: String, _ used: Bool, _ on: Bool, _ hist: [Float], _ dev:
     return r + [("   ", ""), (dev, on ? "" : "2")]
 }
 
-func termCols() -> Int {
+func termSize() -> (cols: Int, rows: Int) {
     var ws = winsize()
-    return ioctl(2, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0 ? Int(ws.ws_col) : 80
+    return ioctl(2, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0 ? (Int(ws.ws_col), Int(ws.ws_row)) : (80, 24)
+}
+
+/// State, language and file name of the transcript, in the columns of `sourceRow`.
+func txtRow(_ live: Live) -> [Seg] {
+    let (label, sgr) = ["on": ("ON ", "32"), "off": ("OFF", "90"), "failed": ("ERR", "31")][live.state] ?? ("...", "33")
+    var r: [Seg] = [("  ", ""), ("txt", "1"), ("  ", ""), (label, sgr), ("  ", "")]
+    if live.state == "failed" { return r + [(live.error ?? "", "31")] }
+    r.append((live.lang ?? "", live.state == "off" ? "2" : ""))
+    return live.created || live.active ? r + [("  ", ""), ((live.path as NSString).lastPathComponent, live.state == "off" ? "2" : "")] : r
+}
+
+/// A finished line "HH:MM:SS mic: text".
+func lineRow(_ l: String) -> [Seg] {
+    let p = l.split(separator: " ", maxSplits: 2).map(String.init)
+    return p.count == 3 ? [("  ", ""), (p[0], "2"), (" ", ""), (p[1], "1"), (" ", ""), (p[2], "")] : [("  " + l, "")]
 }
 
 func control(_ src: String, _ action: String) {
@@ -277,14 +326,19 @@ func control(_ src: String, _ action: String) {
     print("\(src) \(want == "1" ? "on" : "off")")
 }
 
+/// The recorder's state file, nil if it was left by another recorder.
+func liveState(_ pid: pid_t) -> [String: Any]? {
+    let st = (try? Data(contentsOf: URL(fileURLWithPath: statePath))).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+    return (st?["pid"] as? Int) == Int(pid) ? st : nil
+}
+
 /// Recorder state for `status`: the pidfile (on/off, always current) plus the state file (names, levels, ~200 ms old).
 func statusCmd(_ json: Bool) {
     guard let p = readPidFile(), alive(p.pid) else {
         print(json ? "{\"recording\": false}" : "not recording")
         return
     }
-    let st = (try? Data(contentsOf: URL(fileURLWithPath: statePath))).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
-    let live = (st?["pid"] as? Int) == Int(p.pid) ? st : nil // ignore a state file left by an older recorder
+    let live = liveState(p.pid)
     let startedAt = live?["started_at"] as? String
     let started = startedAt.flatMap { ISO8601DateFormatter().date(from: $0) }
     let elapsed = started.map { max(0, Int(Date().timeIntervalSince($0))) }
@@ -296,7 +350,7 @@ func statusCmd(_ json: Bool) {
     let mic = src("mic", p.mic), sys = src("sys", p.sys)
     if json {
         let o: [String: Any] = ["recording": true, "pid": Int(p.pid), "file": p.path, "started_at": startedAt ?? NSNull(),
-                                "elapsed_s": elapsed ?? NSNull(), "mic": mic, "sys": sys]
+                                "elapsed_s": elapsed ?? NSNull(), "mic": mic, "sys": sys, "transcript": live?["transcript"] ?? NSNull()]
         let d = try! JSONSerialization.data(withJSONObject: o, options: [.sortedKeys, .withoutEscapingSlashes])
         print(String(decoding: d, as: UTF8.self))
     } else {
@@ -307,8 +361,14 @@ func statusCmd(_ json: Bool) {
             return "\(n) \(st.uppercased())\(lvl) (\(s["device"] as? String ?? "?"))"
         }
         let e = elapsed ?? 0
+        var txt = ""
+        if let t = live?["transcript"] as? [String: Any], let state = t["state"] as? String {
+            txt = " | txt \(state.uppercased())"
+            if state != "off", let l = t["language"] as? String { txt += " \(l)" }
+            if let why = t["error"] as? String { txt += " (\(why))" }
+        }
         print(String(format: "recording %02d:%02d:%02d pid %d %@ | ", e / 3600, e / 60 % 60, e % 60, p.pid, p.path)
-              + part("mic", mic) + " | " + part("sys", sys))
+              + part("mic", mic) + " | " + part("sys", sys) + txt)
     }
 }
 
@@ -326,6 +386,7 @@ func stopCmd() {
 
 func rec(_ args: [String]) {
     var out: String?, useMic = true, useSys = true, micQuery: String?, muted: Set<String> = []
+    var transcribe = configValue("transcribe") ?? "off"
     var it = args.makeIterator()
     while let a = it.next() {
         switch a {
@@ -334,6 +395,7 @@ func rec(_ args: [String]) {
         case "--no-sys": useSys = false
         case "--mic": micQuery = it.next(); if micQuery == nil { usage() }
         case "--mute": guard let s = it.next(), s == "mic" || s == "sys" else { usage() }; muted.insert(s)
+        case "--transcribe": guard let l = it.next() else { usage() }; transcribe = l
         default: usage()
         }
     }
@@ -416,6 +478,7 @@ func rec(_ args: [String]) {
     let ring = Ring(frames: Int(rate) * 4)
     let writer = Writer(file: file, ring: ring)
     writer.start()
+    let tee = Tee(frames: Int(rate) * 60)
 
     // Real-time IOProc: mix the tap and mic (each averaged L/R to mono) into the ring. No allocation, locks or I/O here.
     var procID: AudioDeviceIOProcID?
@@ -435,18 +498,21 @@ func rec(_ args: [String]) {
         let wi = ring.w.load(ordering: .relaxed), ri = ring.r.load(ordering: .acquiring)
         let n = min(frames, ring.cap - (wi - ri))
         var sp: Float = 0, mp: Float = 0
+        let td = tee.begin(wi, n), tcap = tee.cap
         for i in 0..<n {
-            var m: Float = 0
+            var sm: Float = 0, mm: Float = 0
             if let (p, ch, f) = sys, i < f {
                 let a = p[i * ch], b = ch > 1 ? p[i * ch + 1] : a
-                sp = max(sp, abs(a), abs(b)); m += (a + b) * 0.5 * sg
+                sp = max(sp, abs(a), abs(b)); sm = (a + b) * 0.5 * sg
             }
             if let (p, ch, f) = mic, i < f {
                 let a = p[i * ch], b = ch > 1 ? p[i * ch + 1] : a
-                mp = max(mp, abs(a), abs(b)); m += (a + b) * 0.5 * mg
+                mp = max(mp, abs(a), abs(b)); mm = (a + b) * 0.5 * mg
             }
-            ring.data[(wi + i) % ring.cap] = m
+            ring.data[(wi + i) % ring.cap] = sm + mm
+            if let td { let j = (wi + i) % tcap * 2; td[j] = mm; td[j + 1] = sm } // after the mute gain: muted is never transcribed
         }
+        if td != nil { tee.w.store(wi + n, ordering: .releasing) }
         ring.w.store(wi + n, ordering: .releasing)
         if n < frames { shared.dropped.add(frames - n, ordering: .relaxed) }
         // peaks accumulate until the UI takes them (exchange), so a 100 ms tick sees the loudest callback
@@ -457,18 +523,21 @@ func rec(_ args: [String]) {
 
     // UI / state (main queue only from here on)
     let interactive = isatty(0) == 1 && isatty(2) == 1
+    var stopping = false
+    let live = Live(tee: tee, path: url.deletingPathExtension().path + ".txt",
+                    sources: [useMic ? "mic" : nil, useSys ? "sys" : nil].compactMap { $0 }.joined(separator: ","), rate: Int(rate))
     var origTerm = termios()
     func state(_ use: Bool, _ on: borrowing Atomic<Bool>) -> String { use ? (on.load(ordering: .relaxed) ? "1" : "0") : "-" }
     func writePid() {
-        let s = "\(getpid())\n\(url.path)\nmic=\(state(useMic, shared.micOn)) sys=\(state(useSys, shared.sysOn))\n"
+        let s = "\(getpid())\n\(url.path)\nmic=\(state(useMic, shared.micOn)) sys=\(state(useSys, shared.sysOn)) txt=\(live.active ? 1 : 0)\n"
         do { try s.write(toFile: pidPath, atomically: true, encoding: .utf8) } catch { elog("cannot write \(pidPath): \(error)") }
     }
     writePid()
 
-    // Four rows redrawn in place: rewind to the top of the block, rewrite each row, never wider than the terminal.
+    // Rows redrawn in place: rewind to the top of the block, rewrite each row, never wider than the terminal.
     var micHist = [Float](repeating: -120, count: 10), sysHist = micHist
     var micSilent = 0, tick = 0 // micSilent: consecutive ticks of exact digital silence
-    var lastLens: [Int] = [] // visible length of each row as last drawn
+    var lastRows: [[Int]] = [] // character widths of each row as last drawn
     var shownPath = outPath
     let startedAt = ISO8601DateFormatter().string(from: Date())
     func writeState() {
@@ -479,7 +548,7 @@ func rec(_ args: [String]) {
              "level_short_dbfs": use ? peak(hist.suffix(3)) : NSNull()]
         }
         let o: [String: Any] = ["pid": Int(getpid()), "file": url.path, "started_at": startedAt, "updated_at": Date().timeIntervalSince1970,
-                                "mic": src(useMic, micName, micHist), "sys": src(useSys, outName, sysHist)]
+                                "mic": src(useMic, micName, micHist), "sys": src(useSys, outName, sysHist), "transcript": live.json]
         if let d = try? JSONSerialization.data(withJSONObject: o) { try? d.write(to: URL(fileURLWithPath: statePath), options: .atomic) }
     }
     writeState()
@@ -488,26 +557,28 @@ func rec(_ args: [String]) {
     // Escape to put the cursor at the top of the block. After a resize the terminal may have reflowed the old rows
     // (shortcut: assumes it did, a terminal that does not reflow would be rewound too far).
     func rewind() -> String {
-        if lastLens.isEmpty { return "" }
-        let c = termCols()
-        let rows = lastLens.reduce(0) { $0 + max(1, ($1 + c - 1) / c) }
-        return "\u{1B}[\(rows)A\r" + (rows == lastLens.count ? "" : "\u{1B}[J")
+        if lastRows.isEmpty { return "" }
+        let c = termSize().cols
+        let rows = lastRows.reduce(0) { $0 + rowsTaken($1, c) }
+        return "\u{1B}[\(rows)A\r" + (rows == lastRows.count ? "" : "\u{1B}[J")
     }
 
     func draw() {
-        let w = termCols() - 1 // the last column stays empty so nothing ever wraps
+        let size = termSize(), w = size.cols - 1 // the last column stays empty so nothing ever wraps
         let secs = ring.w.load(ordering: .relaxed) / Int(rate)
         let muted = useMic && shared.micOn.load(ordering: .relaxed) && micSilent >= 30 // mic ON but 3 s of exact zeros
         let clock = String(format: " %02d:%02d:%02d  ", secs / 3600, secs / 60 % 60, secs % 60)
-        let rows: [[Seg]] = [
+        var rows: [[Seg]] = [
             [(muted && tick / 5 % 2 == 1 ? " " : "●", "31"), (" REC", "1;31"), (clock, ""), (midCut(shownPath, w - 5 - clock.count), "")],
             sourceRow("mic", useMic, shared.micOn.load(ordering: .relaxed), micHist, micName),
             sourceRow("sys", useSys, shared.sysOn.load(ordering: .relaxed), sysHist, outName),
-            [("  [m] mic  [s] sys  [q] stop", "2")],
+            txtRow(live),
+            [("  [m] mic  [s] sys  [t] txt  [q] stop", "2")],
         ]
+        rows += live.recent.suffix(max(0, size.rows - rows.count - 1)).map(lineRow) // a block taller than the screen can't be rewound
         let cut = rows.map { render($0, w) }
-        FileHandle.standardError.write(Data((rewind() + cut.map { $0.0 + "\u{1B}[K\n" }.joined()).utf8))
-        lastLens = cut.map { $0.1 }
+        FileHandle.standardError.write(Data((rewind() + cut.map { $0.0 + "\u{1B}[K\n" }.joined() + "\u{1B}[J").utf8))
+        lastRows = cut.map { $0.1 }
     }
 
     func toggle(_ name: String, _ use: Bool, _ flag: borrowing Atomic<Bool>) {
@@ -518,7 +589,6 @@ func rec(_ args: [String]) {
         if !interactive { elog("\(name) \(on ? "on" : "off")") }
     }
 
-    var stopping = false
     func stop(_ code: Int32 = 0) {
         if stopping { return }
         stopping = true
@@ -530,16 +600,29 @@ func rec(_ args: [String]) {
         unlink(pidPath); unlink(statePath)
         let d = shared.dropped.load(ordering: .relaxed)
         if d > 0 { elog("warning: dropped \(d) frames (writer fell behind)") }
+        let known = interactive ? nil : live.error // already an event line
+        let complete = live.finish(5)              // only now: the recording is closed
+        if let e = live.error, e != known { elog("warning: transcription failed (\(e))") }
+        if live.created { elog((complete ? "transcript " : "transcript still being finished: ") + live.path) }
         if let err { die("write failed: \(err.localizedDescription)") }
         if !interactive { elog("stopped") }
         print(url.path)
         exit(code)
     }
 
+    live.changed = { event in
+        if stopping { return } // the pidfile and state file are gone or going
+        writePid()
+        writeState()
+        if let event, !interactive { elog(event) }
+    }
+
+    signal(SIGPIPE, SIG_IGN) // a dead transcription helper or a closed stderr must not end the recording
     var sources: [DispatchSourceSignal] = []
     for (sig, action) in [(SIGINT, { stop() }), (SIGTERM, { stop() }), (SIGHUP, { stop() }),
                           (SIGUSR1, { toggle("mic", useMic, shared.micOn) }),
                           (SIGUSR2, { toggle("sys", useSys, shared.sysOn) }),
+                          (SIGURG, { takeRequest(live); unlink(requestPath) }),
                           (SIGWINCH, { if interactive { draw() } })] as [(Int32, () -> Void)] {
         signal(sig, SIG_IGN)
         let s = DispatchSource.makeSignalSource(signal: sig, queue: .main)
@@ -560,6 +643,7 @@ func rec(_ args: [String]) {
             switch c {
             case UInt8(ascii: "m"): toggle("mic", useMic, shared.micOn)
             case UInt8(ascii: "s"): toggle("sys", useSys, shared.sysOn)
+            case UInt8(ascii: "t"): live.active ? live.turnOff() : live.turnOn()
             case UInt8(ascii: "q"): stop()
             default: break
             }
@@ -588,11 +672,13 @@ func rec(_ args: [String]) {
         sysHist.removeFirst(); sysHist.append(dbfs(sp))
         micSilent = mp == 0 ? micSilent + 1 : 0
         tick += 1
+        live.tick()
         if tick % 2 == 0 { writeState() }
         if interactive { draw() }
     }
     timer.resume()
     _keepAlive2 = (sources, timer)
+    if transcribe != "off" { live.turnOn(transcribe == "on" ? nil : transcribe) } // last: the recording is already running
     dispatchMain()
 }
 
@@ -605,6 +691,10 @@ let argv = Array(CommandLine.arguments.dropFirst())
 switch argv.first {
 case "rec": rec(Array(argv.dropFirst()))
 case "mic", "sys": if argv.count == 2 { control(argv[0], argv[1]) } else { usage() }
+case "txt": txtCmd(Array(argv.dropFirst()))
+case "transcribe": transcribeCmd(Array(argv.dropFirst()))
+case "_transcribe": transcribeHelper(Array(argv.dropFirst()))
+case "langs": langsCmd(Array(argv.dropFirst()))
 case "status": if argv.count == 1 || (argv.count == 2 && argv[1] == "--json") { statusCmd(argv.count == 2) } else { usage() }
 case "stop": stopCmd()
 case "devices": devicesCmd()
