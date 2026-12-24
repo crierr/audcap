@@ -16,9 +16,9 @@ func defaultLang() -> String? {
 
 let noLang = "no language: set \"language = <lang>\" in ~/.config/audcap/config or give one (see `audcap langs`)"
 
-/// `transcribe_mode = fast|accurate`; nil if it is neither.
-func transcribeMode(_ standard: String) -> String? {
-    let m = configValue("transcribe_mode") ?? standard
+/// `transcribe_mode = fast|accurate` for live transcription; nil if it is neither. Files are always accurate.
+func liveMode() -> String? {
+    let m = configValue("transcribe_mode") ?? "fast"
     return m == "fast" || m == "accurate" ? m : nil
 }
 
@@ -138,7 +138,7 @@ final class Live {
         turnOff()
         guard #available(macOS 26, *) else { return fail("needs macOS 26") }
         guard let l = want ?? defaultLang() else { return fail(noLang) }
-        guard let mode = transcribeMode("fast") else { return fail(badMode) }
+        guard let mode = liveMode() else { return fail(badMode) }
         pending = (l, mode); lang = l; error = nil
         set("starting")
         launch()
@@ -423,7 +423,6 @@ func transcribeCmd(_ args: [String]) -> Never {
     let given = langOption(args.dropFirst())
     guard #available(macOS 26, *) else { die("transcription needs macOS 26") }
     guard let lang = given ?? defaultLang() else { die(noLang) }
-    guard let mode = transcribeMode("accurate") else { die(badMode) }
     let url = URL(fileURLWithPath: path).standardizedFileURL, out = url.deletingPathExtension().path + ".txt"
     if FileManager.default.fileExists(atPath: out) { die("\(out) already exists") }
     runAsync({ die($0) }) {
@@ -431,7 +430,7 @@ func transcribeCmd(_ args: [String]) -> Never {
         do { file = try AVAudioFile(forReading: url) } catch {
             throw Failure(FileManager.default.fileExists(atPath: url.path) ? "cannot read \(url.path) as audio (unfinished or damaged?)" : "\(url.path) does not exist")
         }
-        let t = try await makeTranscriber(lang, mode), an = SpeechAnalyzer(modules: [t])
+        let t = try await makeTranscriber(lang, "accurate"), an = SpeechAnalyzer(modules: [t])
         let collected = Task {
             var lines = ["# \(t.selectedLocales[0].identifier(.bcp47)), \(url.lastPathComponent), from \(stamp(0))"]
             try await eachLine(t) { lines.append("\(stamp($0)) \($1)") }

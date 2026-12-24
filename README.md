@@ -55,7 +55,7 @@ bitrate = 64k
 language = en-US
 # every recording: on (in `language`), off, or a language
 transcribe = off
-# fast or accurate
+# while recording: fast or accurate (files are always accurate)
 transcribe_mode = fast
 ```
 
@@ -71,7 +71,7 @@ transcribe_mode = fast
 - **The file** is `<recording>.txt` beside the `.m4a`. Each line has its position in the recording and is written when the recognizer is sure of it: about a second after a pause, but in continuous speech usually around 7 s and up to about 30 s after the words. Lines of the two sources can be slightly out of order (`sort` puts them right). An existing file that is not from this recording is never touched. `txt on` again appends to the same file.
 - **`mic` and `sys` are sources, not people.** They are transcribed apart. `mic` is everyone in the room. On speakers the mic hears the call too, so audcap takes the system audio out of the mic before transcribing it (never in the `.m4a`). It needs a second or two of sound to learn the room, at the start and after the volume or the mic moves, and a few words can appear under both until then. Someone talking over the call is still transcribed; someone much quieter than the speakers loses words. A muted source is not transcribed, but with `sys` muted audcap can't tell the speakers from the room: what they play then appears under `mic`, so mute the mic as well or use headphones. The same goes for speakers that lag by more than about 0.2 s, such as AirPlay.
 - **Language**: one per recording; the wrong one gives nonsense. `--transcribe <lang>` or `--lang <lang>`, else `language` in the config, else the language in `transcribe = <lang>`; with none of these it is an error, not a guess. `txt on --lang <other>` switches.
-- **`transcribe_mode`** is read when transcription starts. `fast` (the default while recording) answers sooner, `accurate` (the default for `transcribe <file>`) hears more context first. Setting it applies to both.
+- **`transcribe_mode`** is for transcription while recording, and is read when that starts. `fast` (the default) answers sooner, `accurate` hears more context first. `transcribe <file>` is always accurate.
 - **It can't hurt the recording.** It runs in a process of its own. If that is missing a language, crashes or falls 60 s behind, you get one warning and the recording goes on. `stop` closes the `.m4a` first and then waits up to 5 s for the last lines; anything later is written after audcap has exited.
 - **`audcap transcribe <file>`** takes any audio file macOS can read, writes times without source labels, and prints the path. The `.txt` appears only when it is complete. Here a failure is an error, exit 1.
 
