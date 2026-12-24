@@ -1,6 +1,10 @@
 # audcap
 
-Record system audio and the microphone at the same time into an `.m4a` (AAC, mono, 64 kbps) on macOS 15+, without touching your sound devices.
+Record both sides of any call on macOS 15+, with a live transcript on 26+. No audio driver, no device to switch.
+
+<p align="center">
+  <img src="assets/hero.svg" width="720" alt="audcap recording a call in a terminal: moving level graphs for the microphone and for the system audio, a transcript that gains a line from each side, and at the end two files, weekly-sync.m4a and weekly-sync.txt.">
+</p>
 
 System audio comes from a Core Audio process tap (all processes, stereo mixdown, averaged to mono when mixed). The tap and the mic sit in one private aggregate device (the mic is drift-compensated against the output device clock), and one IOProc mixes them. Nothing is installed and no default device changes; the aggregate and tap disappear when audcap exits.
 
