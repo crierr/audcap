@@ -4,7 +4,7 @@ import Speech
 import Synchronization
 
 // Optional transcription. While recording, all speech work happens in a helper process (`audcap _transcribe`): a
-// recorder that dies leaves an unreadable .m4a, so nothing that could crash or hang may run inside it.
+// recorder that dies stops recording the meeting, so nothing that could crash or hang may run inside it.
 // IOProc -> Tee (ring) -> feeder thread -> pipe -> helper, which appends finished lines to the .txt.
 
 // MARK: - settings
@@ -425,6 +425,7 @@ func transcribeCmd(_ args: [String]) -> Never {
     guard #available(macOS 26, *) else { die("transcription needs macOS 26") }
     guard let lang = given ?? defaultLang() else { die(noLang) }
     let url = URL(fileURLWithPath: path).standardizedFileURL, out = url.deletingPathExtension().path + ".txt"
+    if let p = readPidFile(), URL(fileURLWithPath: p.path).resolvingSymlinksInPath() == url.resolvingSymlinksInPath(), alive(p.pid) { die("\(url.path) is still being recorded") } // it can be read, but not whole
     if FileManager.default.fileExists(atPath: out) { die("\(out) already exists") }
     runAsync({ die($0) }) {
         let file: AVAudioFile

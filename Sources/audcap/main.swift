@@ -84,59 +84,10 @@ func runningRecorder() -> PidFile {
     return p
 }
 
-// MARK: - lock-free SPSC ring of mono Float32 (RT thread -> writer thread)
-
-final class Ring: @unchecked Sendable {
-    let cap: Int
-    let data: UnsafeMutablePointer<Float>
-    let w = Atomic<Int>(0), r = Atomic<Int>(0) // monotonic frame counters
-    init(frames: Int) { cap = frames; data = .allocate(capacity: frames); data.initialize(repeating: 0, count: frames) }
-}
-
 final class Shared: @unchecked Sendable {
     let micOn = Atomic<Bool>(true), sysOn = Atomic<Bool>(true)
     let micPeak = Atomic<UInt32>(0), sysPeak = Atomic<UInt32>(0)
     let dropped = Atomic<Int>(0), bufferCount = Atomic<Int>(-1)
-}
-
-final class Writer: @unchecked Sendable {
-    let file: AVAudioFile, ring: Ring, buf: AVAudioPCMBuffer
-    let stopFlag = Atomic<Bool>(false), failed = Atomic<Bool>(false)
-    let done = DispatchSemaphore(value: 0)
-    var error: Error?
-
-    init(file: AVAudioFile, ring: Ring) {
-        self.file = file; self.ring = ring
-        buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 8192)!
-    }
-
-    func start() { Thread { self.run() }.start() }
-
-    func finish() -> Error? { stopFlag.store(true, ordering: .releasing); done.wait(); return error }
-
-    private func run() {
-        while true {
-            let stopping = stopFlag.load(ordering: .acquiring)
-            drain()
-            if stopping || failed.load(ordering: .relaxed) { break }
-            usleep(20_000)
-        }
-        file.close()
-        done.signal()
-    }
-
-    private func drain() {
-        let M = buf.floatChannelData![0]
-        while true {
-            let r = ring.r.load(ordering: .relaxed), w = ring.w.load(ordering: .acquiring)
-            let n = min(w - r, Int(buf.frameCapacity))
-            if n == 0 { return }
-            for i in 0..<n { M[i] = ring.data[(r + i) % ring.cap] }
-            buf.frameLength = AVAudioFrameCount(n)
-            do { try file.write(from: buf) } catch { self.error = error; failed.store(true, ordering: .relaxed); return }
-            ring.r.store(r + n, ordering: .releasing)
-        }
-    }
 }
 
 // MARK: - control subcommands
@@ -465,12 +416,9 @@ func rec(_ args: [String]) {
     let rate = getProp(agg, kAudioDevicePropertyNominalSampleRate, Float64(0)) ?? 0
     if rate <= 0 { cleanupDevices(); die("aggregate device has no sample rate") }
 
-    let file: AVAudioFile
-    do {
-        file = try AVAudioFile(forWriting: url, settings: [
-            AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: rate, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: bitrate,
-        ], commonFormat: .pcmFormatFloat32, interleaved: false)
-    } catch {
+    let ring = Ring(frames: Int(rate) * 4)
+    let writer: Writer
+    do { writer = try Writer(url: url, rate: rate, bitrate: bitrate, ring: ring) } catch {
         cleanupDevices(); try? FileManager.default.removeItem(at: url) // the path did not exist before, so a half-made file is ours
         die("cannot create \(url.path) at bitrate \(bitrate) (AAC mono at \(Int(rate)) Hz): \(error.localizedDescription)")
     }
@@ -478,8 +426,6 @@ func rec(_ args: [String]) {
     let shared = Shared()
     shared.micOn.store(useMic && !muted.contains("mic"), ordering: .relaxed)
     shared.sysOn.store(useSys && !muted.contains("sys"), ordering: .relaxed)
-    let ring = Ring(frames: Int(rate) * 4)
-    let writer = Writer(file: file, ring: ring)
     writer.start()
     let tee = Tee(frames: Int(rate) * 60)
 
