@@ -4,7 +4,7 @@ import CoreAudio
 import Foundation
 import Synchronization
 
-let version = "0.1.0" // the release tag without its "v"; release.sh checks that they match
+let version = "0.1.1" // the release tag without its "v"; release.sh checks that they match
 
 // MARK: - helpers
 
