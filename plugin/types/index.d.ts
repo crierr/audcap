@@ -21,8 +21,13 @@ export type AudcapView =
   | { kind: 'missing' }
   | null
 
+// What the transcript pane draws: the recording it shows (kept after it stops) and the newest transcript lines.
+export type AudcapPane = {
+  pid: number; name: string; txt: AudcapTranscript['state'] | null; error: string | null; stopped: boolean; lines: string[]
+} | null
+
 declare module 'claude-code' {
   interface PluginState {
-    audcap: { view: AudcapView }
+    audcap: { view: AudcapView; panel: boolean; pane: AudcapPane }
   }
 }
