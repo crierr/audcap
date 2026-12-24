@@ -2,3 +2,4 @@
 .swiftpm/
 *.m4a
 plugin/.claude-plugin/types/
+dist/
