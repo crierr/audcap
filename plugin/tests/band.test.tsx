@@ -2,6 +2,8 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine, MockClock } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
+import { scan, yields } from '../hooks/register'
+
 const BAND = {
   plugin: 'audcap',
   surface: 'terminal',
@@ -100,10 +102,10 @@ test('recording: live row, updates on mic off, gone after stop', async ($, on) =
   await start($)
   w.pid = true
   for (const db of [-45, -20, -5]) { w.status = REC('on', db); await clock.advance(250) }
-  expect(await band($)).toBe('● REC 03:12  mic ON ·····▃▆█ Studio Microphone  sys OFF ········  · 2026-12-18-191502.m4a  ■ stop')
+  expect(await band($)).toBe('● REC 03:12  mic ON ·····▃▆█ Studio Microphone  sys OFF  · 2026-12-18-191502.m4a  ■ stop')
   w.status = REC('off', -120)
   await clock.advance(250)
-  expect(await band($)).toMatch(/mic OFF ········ /)
+  expect(await band($)).toMatch(/mic OFF  sys OFF /)
   w.pid = false
   await clock.advance(250)
   expect(await band($)).toBe('')
@@ -118,7 +120,7 @@ test('eight bars, newest right, sampled 4 times a second without spawning, and t
   for (const db of [-70, -60, -52, -45, -37, -30, -22, -15, -7, -1]) { w.status = REC('on', db, 'Table Mic'); await clock.advance(250) }
   // Ten samples in 2.5 s, none by running audcap: only the last eight are drawn.
   expect(w.runs).toBe(runs)
-  expect(await band($)).toBe('● REC 03:12  mic ON ▂▃▄▅▆▇██ Table Mic  sys OFF ········  · 2026-12-18-191502.m4a  ■ stop')
+  expect(await band($)).toBe('● REC 03:12  mic ON ▂▃▄▅▆▇██ Table Mic  sys OFF  · 2026-12-18-191502.m4a  ■ stop')
   // A long name is cut with … to the room left, and nothing else is cut.
   const name = 'Aggregate Device (Table Mic + BlackHole 2ch)'
   w.status = REC('on', -1, name)
@@ -127,23 +129,52 @@ test('eight bars, newest right, sampled 4 times a second without spawning, and t
   expect(await band($, bare + 1 + name.length)).toMatch(/Aggregate Device \(Table Mic \+ BlackHole 2ch\)  sys OFF/)
   const cut = await band($, bare + name.length)
   expect(cut.length).toBe(bare + name.length)
-  expect(cut).toMatch(/Aggregate Device \(Table Mic \+ BlackHole 2c…  sys OFF ········  · 2026-12-18-191502\.m4a  ■ stop$/)
+  expect(cut).toMatch(/Aggregate Device \(Table Mic \+ BlackHole 2c…  sys OFF  · 2026-12-18-191502\.m4a  ■ stop$/)
   // Narrower: the device name goes, then the file name, then the gauges.
-  expect(await band($, bare)).toBe('● REC 03:12  mic ON ▃▄▅▆▇███  sys OFF ········  · 2026-12-18-191502.m4a  ■ stop')
-  expect(await band($, bare - 1)).toBe('● REC 03:12  mic ON ▃▄▅▆▇███  sys OFF ········  ■ stop')
-  expect(await band($, 40)).toBe('● 03:12 mic ON ▇███ sys OFF ···· ■ stop')
+  expect(await band($, bare)).toBe('● REC 03:12  mic ON ▃▄▅▆▇███  sys OFF  · 2026-12-18-191502.m4a  ■ stop')
+  expect(await band($, bare - 1)).toBe('● REC 03:12  mic ON ▃▄▅▆▇███  sys OFF  ■ stop')
+  expect(await band($, 40)).toBe('● 03:12 mic ON ▃▄▅▆▇███ sys OFF ■ stop') // one gauge, so it keeps all eight
 })
 
-test('an off source is still, though the recorder keeps reporting its level', async ($, on) => {
+test('an off source draws no gauge or device name, and its columns go to the rest; a silent one keeps its dots', async ($, on) => {
   const clock = mock.clock(on, { now: 1_800_000_000_000 })
   const w = world(on, clock)
   await start($)
   w.pid = true
-  for (const db of [-5, -30, -1]) { w.status = REC('off', db); await clock.advance(250) }
-  expect(await band($)).toMatch(/ mic OFF ········ /)
+  for (const db of [-5, -30, -1]) { w.status = REC('off', db, 'Table Mic'); await clock.advance(250) }
+  const off = '● REC 03:12  mic OFF  sys OFF  · 2026-12-18-191502.m4a  ■ stop'
+  expect(await band($)).toBe(off)
+  expect(await band($, off.length)).toBe(off) // the file name fits where two gauges would not have
   w.status = REC('on', -30)
   await clock.advance(250)
-  expect(await band($)).toMatch(/ mic ON ····█▅█▅ /)
+  expect(await band($)).toMatch(/ mic ON ····█▅█▅ Studio Microphone  sys OFF  · /)
+  w.status = REC('on', -120)
+  for (let i = 0; i < 8; i++) await clock.advance(250)
+  expect(await band($)).toMatch(/ mic ON ········ /)
+})
+
+test('band keys give way to another row: its hotkey, or a field where the focus is', async ($, on) => {
+  on('ui.render', { component: 'Pane', requestId: 'row' }, ($, e) => {
+    const { Box, Button, Input, Text } = $.ui.resolve(e)
+    return (
+      <Box>
+        <Box>{[<Button key="s" label="save" hotkey="s" onPress={() => {}} />]}</Box>
+        {e.props.title === 'field' ? <Input key="q" onSubmit={() => {}} /> : <Text>no field</Text>}
+      </Box>
+    )
+  })
+  const row = async (title: string) => {
+    const ui = await $.ui.mount({ plugin: 'audcap', surface: 'terminal', component: 'Pane', requestId: 'row', props: { title, isFocused: false, bodyColumns: 40, placement: 'dock', scroll: { offset: 0, bodyRows: 20 }, view: {} } })
+    const found = scan(await ui.drawn())
+    await ui.unmount()
+    return [{ plugin: 'other', ...found }]
+  }
+  const plain = await row('plain'), field = await row('field')
+  expect(yields('m', 'other', plain)).toBe(false) // focus on their row, nothing of theirs on m
+  expect(yields('s', 'audcap', plain)).toBe(true) // their hotkey wins wherever the focus is
+  expect(yields('m', 'other', field)).toBe(true) // never swallow typing
+  expect(yields('m', 'audcap', field)).toBe(false) // their field is not the one focused
+  expect(yields('m', undefined, [])).toBe(false)
 })
 
 test('gauges are green, yellow from -18 dBFS and red from -6', async ($, on) => {
@@ -249,7 +280,7 @@ test('txt mark: every state with its colour, hidden without a transcript field, 
   }
   expect(await show(undefined)).not.toMatch(/txt/)
   for (const [state, mark, colour] of [['off', 'OFF', undefined], ['starting', '…', 'warning'], ['on', 'ON', 'success'], ['stopping', '…', 'warning'], ['failed', 'ERR', 'error']] as const) {
-    expect(await show(transcript(state))).toMatch(new RegExp(` sys OFF ·{8}  txt ${mark}  panel OFF  · `))
+    expect(await show(transcript(state))).toMatch(new RegExp(` sys OFF  txt ${mark}  panel OFF  · `))
     const ui = await $.ui.mount({ ...BAND, props: { ...BAND.props, bodyColumns: 120 } })
     const button = (await ui.findAll({ type: 'Button' })).find(b => b.key === 'txt')
     expect(button?.props.hotkey).toBeUndefined() // a hotkey would draw "t: " before the word
@@ -257,10 +288,10 @@ test('txt mark: every state with its colour, hidden without a transcript field, 
     await ui.unmount()
   }
   // 80 columns (75 of room): everything but the file and device names, gauges whole.
-  expect(await show(transcript('on'), 75)).toBe('● REC 03:12  mic ON ·▆▆▆▆▆▆▆  sys OFF ········  txt ON  panel OFF  ■ stop')
-  expect(await show(transcript('on'), 63)).toBe('● 03:12 mic ON ▆▆▆▆▆▆▆ sys OFF ······· txt ON panel OFF ■ stop')
+  expect(await show(transcript('on'), 75)).toBe('● REC 03:12  mic ON ·▆▆▆▆▆▆▆  sys OFF  txt ON  panel OFF  ■ stop')
+  expect(await show(transcript('on'), 63)).toBe('● 03:12 mic ON ▆▆▆▆▆▆▆▆ sys OFF txt ON panel OFF ■ stop')
   expect(await show(transcript('on'), 49)).toBe('● 03:12 mic ON sys OFF txt ON panel OFF ■ stop')
-  expect(await show(transcript('on'), 40)).toBe('● 03:12 mic ON sys OFF txt ON ■ stop')
+  expect(await show(transcript('on'), 40)).toBe('● 03:12 mic ON ▆▆▆ sys OFF txt ON ■ stop')
   // The letter that presses each button is marked in its word, the source off too.
   await show(transcript('on'))
   const ui = await $.ui.mount({ ...BAND, props: { ...BAND.props, bodyColumns: 120 } })

@@ -177,6 +177,26 @@ function word(Text: any, name: string, key: string) {
   ]
 }
 
+// The other plugins' band rows as last drawn: what their keys must not be taken from. Read in ui.key.
+type OtherRow = { plugin: string; hotkeys: Set<string>; typing: boolean }
+let others: OtherRow[] = []
+
+// Whether a band key is left alone: another row has it as a hotkey, or the focus is on a row one can type in.
+export const yields = (key: string, holder: string | undefined, rows: OtherRow[]) =>
+  rows.some(r => r.hotkeys.has(key) || (r.typing && r.plugin === holder))
+
+// A row's hotkeys, and whether it has anything that takes typed text.
+export function scan(tree: unknown, row = { hotkeys: new Set<string>(), typing: false }) {
+  if (Array.isArray(tree)) for (const t of tree) scan(t, row)
+  else if (tree && typeof tree === 'object') {
+    const { type, props, children } = tree as { type?: string; props?: { hotkey?: string; children?: unknown }; children?: unknown }
+    if (type === 'Input' || type === 'Client') row.typing = true
+    if (props?.hotkey) row.hotkeys.add(props.hotkey)
+    scan(children ?? props?.children, row)
+  }
+  return row
+}
+
 // The pane's line above the transcript.
 function headline(p: AudcapPane | null): [string, string | undefined] {
   if (!p) return ['…', undefined]
@@ -352,10 +372,18 @@ export const register: Register = on => {
     }
   })
 
-  // The band's keys. Not the Buttons' `hotkey`: the terminal would draw it before each word ("m: ").
-  on('ui.key', { component: 'AbovePrompt', key: ['m', 's', 't', 'p', 'o'] }, async ($, e, next) => {
+  on('ui.render', { component: 'AbovePromptList' }, ($, e, next) => {
+    others = e.props.rows.filter(r => r.plugin !== 'audcap').map(r => ({ plugin: r.plugin, ...scan(r.tree) }))
+    return next(e)
+  })
+
+  // The band's keys. Not the Buttons' `hotkey`: the terminal would draw it before each word ("m: "). As a hotkey
+  // would, they work wherever the band's focus is, so `plugin: '*'`; but another row's hotkey on the same letter
+  // wins, and nothing is taken while the focus is on a row with a text field (which element has it, we can't tell).
+  on('ui.key', { component: 'AbovePrompt', plugin: '*', key: ['m', 's', 't', 'p', 'o'] }, async ($, e, next) => {
     const v = await read($, view)
     if (v?.kind !== 'rec' || e.ctrl || e.meta) return next(e)
+    if (yields(e.key, e.plugin, others)) return next(e)
     // Not awaited: a key waits 50 ms for its hook at most, then goes on as typed.
     if (e.key === 'm' && v.mic && v.mic.state !== 'absent') void toggle($, 'mic')
     else if (e.key === 's' && v.sys && v.sys.state !== 'absent') void toggle($, 'sys')
@@ -383,7 +411,7 @@ export const register: Register = on => {
     const open = await read($, panel)
     const cols = e.props.bodyColumns
     termRows = e.viewport?.rows ?? termRows
-    const sources = [v.mic, v.sys].filter(s => !gone(s)).length
+    const sources = [v.mic, v.sys].filter(s => s?.state === 'on').length // an off source draws no gauge
     // Columns without device name, file name and gauges.
     const width = (tight: boolean, withPanel: boolean) => {
       const row = (name: string, s: AudcapSource | null) => (gone(s) ? `${name} —` : `${name} ${s.state.toUpperCase()}`)
@@ -401,7 +429,7 @@ export const register: Register = on => {
     const bars = fits >= 3 ? fits : 0
     const gap = tight ? ' ' : '  '
     const room = cols - width(false, true) - withGauges(HISTORY) - tail.length
-    const micDevice = gone(v.mic) || !v.mic.device || !showFile ? '' : fit(v.mic.device, room - 1)
+    const micDevice = v.mic?.state !== 'on' || !v.mic.device || !showFile ? '' : fit(v.mic.device, room - 1)
     const src = (name: string, key: string, s: AudcapSource | null, levels: number[], device = '') =>
       gone(s)
         ? [<Text key={name} dimColor>{`${gap}${name} —`}</Text>]
@@ -411,10 +439,10 @@ export const register: Register = on => {
               {word(Text, name, key)}
               <Text> </Text>
               {s.state === 'on' ? <Text color="success">ON</Text> : <Text dimColor>OFF</Text>}
-              {bars ? <Text> </Text> : null}
-              {!bars ? null : s.state === 'on'
+              {bars && s.state === 'on' ? <Text> </Text> : null}
+              {bars && s.state === 'on'
                 ? runs(levels.slice(-bars), bars).map(([run, c]) => <Text color={c} dimColor={!c}>{run}</Text>)
-                : <Text dimColor>{'·'.repeat(bars)}</Text>}
+                : null}
               {device ? <Text>{` ${device}`}</Text> : null}
             </Button>,
           ]
