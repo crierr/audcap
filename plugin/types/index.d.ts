@@ -17,7 +17,7 @@ export type StateSource = { device: string | null; level_dbfs: number | null; le
 export type AudcapState = { pid: number; started_at: string; updated_at: number; mic: StateSource | null; sys: StateSource | null; transcript?: AudcapTranscript }
 // What the band draws: a recording, the missing-binary hint, or nothing.
 export type AudcapView =
-  | { kind: 'rec'; elapsed: number; file: string; mic: AudcapSource | null; sys: AudcapSource | null; micLevels: number[]; sysLevels: number[]; txt: AudcapTranscript['state'] }
+  | { kind: 'rec'; elapsed: number; file: string; mic: AudcapSource | null; sys: AudcapSource | null; micLevels: number[]; sysLevels: number[]; txt: AudcapTranscript['state'] | null }
   | { kind: 'missing' }
   | null
 
