@@ -103,7 +103,7 @@ transcribe_mode = fast
 - **Language**: one per recording; the wrong one gives nonsense. `--transcribe <lang>` or `--lang <lang>`, else `language` in the config, else the language in `transcribe = <lang>`; with none of these it is an error, not a guess. `txt on --lang <other>` switches.
 - **`transcribe_mode`** is for transcription while recording, and is read when that starts. `fast` (the default) answers sooner, `accurate` hears more context first. `transcribe <file>` is always accurate.
 - **It can't hurt the recording.** It runs in a process of its own. If that is missing a language, crashes or falls 60 s behind, you get one warning and the recording goes on. `stop` closes the `.m4a` first and then waits up to 5 s for the last lines; anything later is written after audcap has exited.
-- **`audcap transcribe <file>`** takes any audio file macOS can read, writes times without source labels, and prints the path. The `.txt` appears only when it is complete. Here a failure is an error, exit 1.
+- **`audcap transcribe <file>`** takes any audio file macOS can read, writes times without source labels, and prints the path. The `.txt` appears only when it is complete. Here a failure is an error, exit 1, and so is a file that is still being recorded.
 
 **Status.** `audcap status --json` prints one JSON object on stdout; `audcap status` prints the same as one line. With no recorder running (or a stale pidfile) it is `{"recording": false}`, exit 0.
 
@@ -123,6 +123,7 @@ transcribe_mode = fast
 - `rec` refuses to overwrite an existing file.
 - One recorder at a time. It writes `$TMPDIR/audcap.pid` (pid, output path, `mic=1 sys=0 txt=0`; `-` means the source is not recorded). `mic`/`sys` send SIGUSR1/SIGUSR2 only when the state must change, then wait for the recorder to confirm through the pidfile. `txt` leaves its request in `$TMPDIR/audcap.txt.request`, sends SIGURG, and waits until transcription runs, has ended or has failed (exit 1).
 - SIGINT, SIGTERM and SIGHUP finalize the file. `stop` sends SIGTERM and waits (up to 30 s) for the recorder to exit.
+- **If the recorder dies** (a crash, `kill -9`) or the disk fills up (then it stops with an error), the `.m4a` at the announced path plays as it is, up to about the last 2 seconds; there is nothing to repair. It is written in pieces of 2 seconds (a fragmented MP4), and closing it only adds an index at the end, so dying while it closes loses no more than that. One killed in its first second or so may not open. After a normal stop it is an ordinary `.m4a`. Each piece is also flushed to the drive every 2 seconds, so a power cut should cost a few seconds, but that is by design and not tested.
 
 **In a terminal** (stdin and stderr are TTYs) you get these rows, redrawn in place and cut to the terminal width:
 
@@ -168,7 +169,7 @@ claude plugin install audcap@audcap
 
 Update it with `claude plugin marketplace update audcap` and `claude plugin update audcap@audcap`, then restart Claude Code. Remove it with `claude plugin uninstall audcap@audcap` and `claude plugin marketplace remove audcap`.
 
-To work on it, add your checkout instead (`claude plugin marketplace add ./` in its folder), a local marketplace read straight from there. After editing `plugin/`, bump `version` in `plugin/.claude-plugin/plugin.json` and run `claude plugin update audcap@audcap`, then `/reload-plugins` (the installed copy is a snapshot in the plugin cache, keyed by version: `/reload-plugins` alone re-reads that snapshot, not this folder). Tests: `claude plugin test plugin`, and `test/transcribe.sh` for transcription in the CLI (silent; needs macOS 26 and the en-US model). `./release.sh <tag>` builds the release zip, `test/get.sh` tests the installer with it.
+To work on it, add your checkout instead (`claude plugin marketplace add ./` in its folder), a local marketplace read straight from there. After editing `plugin/`, bump `version` in `plugin/.claude-plugin/plugin.json` and run `claude plugin update audcap@audcap`, then `/reload-plugins` (the installed copy is a snapshot in the plugin cache, keyed by version: `/reload-plugins` alone re-reads that snapshot, not this folder). Tests: `claude plugin test plugin`, `test/transcribe.sh` for transcription in the CLI (silent; needs macOS 26 and the en-US model), and `test/crash.sh` for what a killed recorder leaves (silent, about 2 minutes). `./release.sh <tag>` builds the release zip, `test/get.sh` tests the installer with it.
 
 ## Permissions
 
