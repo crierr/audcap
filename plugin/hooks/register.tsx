@@ -117,6 +117,7 @@ async function watch($: EngineInterface, st: AudcapState | null) {
     name: seen.path.split('/').pop() ?? '',
     txt: st ? (st.transcript?.state ?? null) : (prev?.txt ?? null),
     error: st ? (st.transcript?.error ?? null) : (prev?.error ?? null),
+    mode: st?.transcript?.mode ?? null,
     stopped: !st,
     lines,
   }
@@ -203,10 +204,12 @@ function headline(p: AudcapPane | null): [string, string | undefined] {
   if (p.stopped) return [`recording stopped${p.name ? ` · ${p.name}` : ''}${p.lines.length ? '' : ' · nothing was transcribed'}`, undefined]
   if (p.txt === null) return ['this recorder has no transcription', 'warning']
   if (p.txt === 'off') return ['transcription is off: press txt in the band (ctrl+x tab, then t)', 'warning']
-  if (p.txt === 'starting') return ['starting transcription…', 'warning']
+  if (p.txt === 'starting') return [`starting ${p.mode ? `${p.mode} ` : ''}transcription…`, 'warning']
   if (p.txt === 'failed') return [`transcription failed: ${p.error}`, 'error']
   if (p.txt === 'stopping') return ['writing the last lines…', 'warning']
-  return [p.lines.length ? `live · ${p.name}` : 'listening: nothing said yet', 'success']
+  // The file name is last: it is what a narrow pane cuts.
+  const mode = p.mode ? ` · ${p.mode}` : ''
+  return [p.lines.length ? `live${mode} · ${p.name}` : `listening${mode}${mode ? ' ·' : ':'} nothing said yet`, 'success']
 }
 
 let busy = false
@@ -340,7 +343,7 @@ export const register: Register = on => {
     const [head, color] = headline(p)
     return (
       <Box flexDirection="column">
-        <Text color={color} dimColor={!color}>{head}</Text>
+        <Text color={color} dimColor={!color} wrap={color === 'success' ? 'truncate-end' : undefined}>{head}</Text>
         <Box flexDirection="column" overflowY="scroll">
           {(p?.lines ?? []).map((line, i) => {
             const m = line.match(/^(\S+) (mic|sys): (.*)$/)

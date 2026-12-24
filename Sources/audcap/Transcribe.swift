@@ -118,6 +118,7 @@ final class Live {
     var changed: (String?) -> Void = { _ in } // called on every state change, with an event line for non-TTY output if there is one
     private(set) var state = "off" // off | starting | on | stopping | failed
     private(set) var lang = defaultLang(), error: String?
+    private var mode: String?         // what the last started transcription got; nil before the first
     private(set) var created = false  // this recording made the .txt (later sessions append to it)
     private(set) var recent: [String] = [] // newest finished lines, for the TTY
     private var pending: (lang: String, mode: String)?
@@ -130,7 +131,7 @@ final class Live {
 
     var active: Bool { state == "on" || state == "starting" }
     var json: Any {
-        ["state": state, "language": lang ?? NSNull(), "file": created ? path : NSNull(), "error": error ?? NSNull()] as [String: Any]
+        ["state": state, "language": lang ?? NSNull(), "mode": mode ?? NSNull(), "file": created ? path : NSNull(), "error": error ?? NSNull()] as [String: Any]
     }
 
     func turnOn(_ want: String? = nil) {
@@ -139,7 +140,7 @@ final class Live {
         guard #available(macOS 26, *) else { return fail("needs macOS 26") }
         guard let l = want ?? defaultLang() else { return fail(noLang) }
         guard let mode = liveMode() else { return fail(badMode) }
-        pending = (l, mode); lang = l; error = nil
+        pending = (l, mode); lang = l; self.mode = mode; error = nil
         set("starting")
         launch()
     }

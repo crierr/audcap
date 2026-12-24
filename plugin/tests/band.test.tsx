@@ -18,7 +18,7 @@ const REC = (mic: string, micDb: number, device = 'Studio Microphone') => ({
   transcript: undefined as object | undefined, // as from a recorder without transcription
 })
 const TXT = '/Users/me/Documents/audcap/2026-12-18-191502.txt'
-const transcript = (state: string, file: string | null = TXT, error: string | null = null) => ({ state, language: 'ko-KR', file, error })
+const transcript = (state: string, file: string | null = TXT, error: string | null = null, mode?: string) => ({ state, language: 'ko-KR', file, error, mode })
 
 const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
 
@@ -455,6 +455,21 @@ test('the pane says when transcription is off, starting or failed', async ($, on
   w.status = { ...REC('on', -20), transcript: transcript('failed', null, 'no language set') }
   await clock.advance(250)
   expect(await drawn($)).toBe('transcription failed: no language set')
+})
+
+test('the pane names the mode while transcription is starting or on', async ($, on) => {
+  const { clock, w } = await opened($, on)
+  const show = async (state: string, mode: string) => {
+    w.status = { ...REC('on', -20), transcript: transcript(state, TXT, null, mode) }
+    await clock.advance(250)
+    return drawn($)
+  }
+  expect(await show('starting', 'accurate')).toBe('starting accurate transcription…')
+  expect(await show('on', 'fast')).toBe('listening · fast · nothing said yet')
+  w.text = HEADER + LINE1
+  expect(await show('on', 'fast')).toMatch(/^live · fast · 2026-12-18-191502\.txt\|/)
+  expect(await show('on', 'accurate')).toMatch(/^live · accurate · /)
+  expect(await show('off', 'accurate')).not.toMatch(/accurate/)
 })
 
 test('after the stop the finished transcript stays, until another recording starts', async ($, on) => {

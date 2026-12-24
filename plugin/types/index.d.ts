@@ -1,8 +1,8 @@
 // What `audcap status --json` prints (see the repo README).
 // state 'absent': started with --no-mic/--no-sys, nothing to toggle.
 export type AudcapSource = { state: 'on' | 'off' | 'absent'; device: string | null; level_dbfs: number | null }
-// Live transcription: file is the .txt once this recording has made one, error says why it failed.
-export type AudcapTranscript = { state: 'off' | 'starting' | 'on' | 'stopping' | 'failed'; language: string | null; file: string | null; error: string | null }
+// Live transcription: mode is what it was started with (a recorder before this field sends none), file is the .txt once this recording has made one, error says why it failed.
+export type AudcapTranscript = { state: 'off' | 'starting' | 'on' | 'stopping' | 'failed'; language: string | null; mode?: 'fast' | 'accurate' | null; file: string | null; error: string | null }
 export type AudcapStatus = {
   recording: boolean
   file?: string
@@ -23,7 +23,7 @@ export type AudcapView =
 
 // What the transcript pane draws: the recording it shows (kept after it stops) and the newest transcript lines.
 export type AudcapPane = {
-  pid: number; name: string; txt: AudcapTranscript['state'] | null; error: string | null; stopped: boolean; lines: string[]
+  pid: number; name: string; txt: AudcapTranscript['state'] | null; error: string | null; stopped: boolean; lines: string[]; mode?: 'fast' | 'accurate' | null
 } | null
 
 declare module 'claude-code' {
