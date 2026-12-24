@@ -11,7 +11,6 @@ const PANE = 'audcap-transcript'
 // shortcut: only the newest lines are drawn (a tree holds 100,000 characters); the .txt has all of them.
 const PANE_LINES = 300
 const PANE_CHARS = 60_000
-const LAST_LINES_MS = 30_000 // the recorder can finish the .txt after it has exited
 const SOURCE_COLOR = { mic: '#2563eb', sys: '#d97706' } as const
 
 const BARS = '▁▂▃▄▅▆▇█'
@@ -79,30 +78,31 @@ function transcriptNote(t: AudcapTranscript | null | undefined, stopped: boolean
 }
 
 // The transcript file as last read, while the pane is open.
-const unread = () => ({ pid: 0, path: '', size: -1, from: 0, ended: false, stoppedAt: 0 })
+const unread = () => ({ pid: 0, path: '', size: -1, from: 0 })
 let seen = unread()
 let following = true // false while the person has scrolled up
 let termRows = 24 // the terminal's height, as the band was last drawn
 
 // Feeds the pane: st is the running recording's state, null once there is none. Reads the .txt only when it grew.
+// The pane is one recording's: it closes when that is over, also when another has taken its place.
 async function watch($: EngineInterface, st: AudcapState | null) {
   if (!(await read($, panel))) return
   // Closed by its own mark or key (or dropped by the engine): the band's button follows.
   if (!(await $.ui.panes()).some(p => p.id === PANE)) return closed($)
+  if (!st || (seen.pid && st.pid !== seen.pid)) {
+    await $.ui.close({ id: PANE })
+    return closed($)
+  }
+  seen.pid = st.pid
   const prev = await read($, pane)
-  if (st && st.pid !== seen.pid) seen = { ...unread(), pid: st.pid }
-  if (!seen.pid) return
-  const now = await $.clock.now()
-  seen.stoppedAt = st ? 0 : seen.stoppedAt || now
-  if (st?.transcript?.file) seen.path = st.transcript.file
-  let lines = prev && prev.pid === seen.pid ? prev.lines : []
+  if (st.transcript?.file) seen.path = st.transcript.file
+  let lines = prev?.lines ?? []
   let grew = false
-  if (seen.path && (st || (!seen.ended && now - seen.stoppedAt < LAST_LINES_MS))) {
+  if (seen.path) {
     const size = (await $.fs.stat(seen.path).catch(() => null))?.size
     if (size !== undefined && size !== seen.size) {
       const raw = String(await $.fs.read(seen.path).catch(() => '')).split('\n').filter(Boolean)
       seen.size = size
-      seen.ended = raw[raw.length - 1]?.startsWith('# end') ?? false
       const all = raw.filter(l => !l.startsWith('#'))
       // The window's start stays put while scrolled up, so the rows under the person's eyes do not move.
       if (following) seen.from = Math.max(0, all.length - PANE_LINES)
@@ -113,12 +113,10 @@ async function watch($: EngineInterface, st: AudcapState | null) {
     }
   }
   const next: AudcapPane = {
-    pid: seen.pid,
     name: seen.path.split('/').pop() ?? '',
-    txt: st ? (st.transcript?.state ?? null) : (prev?.txt ?? null),
-    error: st ? (st.transcript?.error ?? null) : (prev?.error ?? null),
-    mode: st?.transcript?.mode ?? null,
-    stopped: !st,
+    txt: st.transcript?.state ?? null,
+    error: st.transcript?.error ?? null,
+    mode: st.transcript?.mode ?? null,
     lines,
   }
   if (JSON.stringify(next) !== JSON.stringify(prev)) await update($, pane, () => next)
@@ -201,7 +199,6 @@ export function scan(tree: unknown, row = { hotkeys: new Set<string>(), typing: 
 // The pane's line above the transcript.
 function headline(p: AudcapPane | null): [string, string | undefined] {
   if (!p) return ['…', undefined]
-  if (p.stopped) return [`recording stopped${p.name ? ` · ${p.name}` : ''}${p.lines.length ? '' : ' · nothing was transcribed'}`, undefined]
   if (p.txt === null) return ['this recorder has no transcription', 'warning']
   if (p.txt === 'off') return ['transcription is off: press txt in the band (ctrl+x tab, then t)', 'warning']
   if (p.txt === 'starting') return [`starting ${p.mode ? `${p.mode} ` : ''}transcription…`, 'warning']
@@ -292,7 +289,8 @@ async function tick($: EngineInterface) {
   try { st = JSON.parse(String(files[1])) } catch { return }
   if (String(st.pid) !== pid) return // left by an older recorder, or the new one has not written yet
   if ((await $.clock.now()) - st.updated_at * 1000 > STALE_MS) { // a pidfile left by a crash
-    await watch($, null)
+    // A state file also looks old right after the Mac wakes: ask before the pane goes.
+    if ((await read($, panel)) && (await status($))?.recording === false) await watch($, null)
     return set(null)
   }
   await watch($, st)

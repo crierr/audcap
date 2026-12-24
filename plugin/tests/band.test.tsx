@@ -25,7 +25,7 @@ const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isSt
 // The world beneath: a pidfile that may exist (and the recorder's state file, as of the mock clock), and an audcap
 // that answers `status` or isn't there.
 function world(on: On, clock: MockClock) {
-  const w = { pid: false, status: { recording: false } as object | null, recorder: 1, runs: 0, argvs: [] as string[][], toasts: [] as string[], notes: [] as string[], stale: false, onStart: undefined as object | undefined, txtError: '',
+  const w = { pid: false, status: { recording: false } as object | null, recorder: 1, runs: 0, argvs: [] as string[][], toasts: [] as string[], notes: [] as string[], stale: false, onStart: undefined as object | undefined, txtError: '', broken: null as string | null, dead: false,
     // The .txt as on disk, the panes open, and what the plugin asked of them.
     text: null as string | null, reads: 0, stats: 0, panes: [] as string[] }
   on('fs.stat', () => {
@@ -47,6 +47,10 @@ function world(on: On, clock: MockClock) {
   on('fs.read', (_$, e) => {
     if (e.path === TXT) { w.reads += 1; return { value: w.text ?? '' } }
     const s = w.status as ReturnType<typeof REC>
+    if (w.broken !== null && e.path !== '/t/audcap.pid') {
+      if (!w.broken) throw new Error('EBUSY')
+      return { value: w.broken }
+    }
     const flag = (x: { state: string }) => (x.state === 'on' ? 1 : 0)
     if (e.path === '/t/audcap.pid') return { value: `${w.recorder}\n${s.file}\nmic=${flag(s.mic)} sys=${flag(s.sys)}\n` }
     // level_dbfs is the 1 s peak, level_short_dbfs the one the band draws: make them differ so a mix-up shows.
@@ -54,6 +58,7 @@ function world(on: On, clock: MockClock) {
     return { value: JSON.stringify({ pid: w.recorder, started_at: new Date(clock.now() - s.elapsed_s * 1000).toISOString(), updated_at: w.stale ? 0 : clock.now() / 1000, mic: src(s.mic), sys: src(s.sys), transcript: s.transcript }) }
   })
   on('process.run', (_$, e) => {
+    if (w.dead && e.argv[1] === 'status') return ok('{"recording":false}')
     if (e.argv[1] === 'txt') {
       w.argvs.push([...e.argv])
       if (w.txtError) return { value: { exitCode: 1, stdout: '', stderr: `audcap: ${w.txtError}\n`, isStdoutTruncated: false, isStderrTruncated: false } }
@@ -472,25 +477,46 @@ test('the pane names the mode while transcription is starting or on', async ($, 
   expect(await show('off', 'accurate')).not.toMatch(/accurate/)
 })
 
-test('after the stop the finished transcript stays, until another recording starts', async ($, on) => {
+test('the pane closes when the recording ends, and the next one starts with it closed', async ($, on) => {
   const { clock, w } = await opened($, on)
   w.text = HEADER + LINE1
   await clock.advance(250)
-  w.pid = false
+  w.pid = false // o, the stop button, /rec or audcap stop elsewhere: the pidfile goes
   await clock.advance(250)
-  // The last lines can land after the recorder has gone.
-  w.text += LINE2 + '# end 00:00:12\n'
-  await clock.advance(250)
-  expect(await drawn($)).toMatch(/^recording stopped · 2026-12-18-191502\.txt\|.*budget first\.$/)
+  expect(w.panes).toEqual([])
   const stats = w.stats
-  await clock.advance(60_000)
-  expect(w.stats).toBe(stats)
   w.pid = true
   w.recorder = 2
-  w.text = null
-  w.status = { ...REC('on', -20), transcript: transcript('off', null) }
+  await clock.advance(1000)
+  expect([w.panes, w.stats]).toEqual([[], stats])
+  expect(await band($)).toMatch(/  panel OFF  /)
+})
+
+test('another recording in place of the shown one closes the pane', async ($, on) => {
+  const { clock, w } = await opened($, on)
+  w.recorder = 2
   await clock.advance(250)
-  expect(await drawn($)).toMatch(/^transcription is off[^|]*$/)
+  expect(w.panes).toEqual([])
+  expect(await band($)).toMatch(/  panel OFF  /)
+})
+
+test('an unreadable state file or a late one leaves the pane; a recorder that died closes it', async ($, on) => {
+  const { clock, w } = await opened($, on)
+  for (const state of ['', '{"pid":1,', '{"pid":0}']) { // unreadable, half-written, an older recorder's
+    w.broken = state
+    await clock.advance(1000)
+  }
+  w.broken = null
+  w.stale = true // as after the Mac wakes: status still says recording
+  await clock.advance(1000)
+  expect(w.panes).toEqual(['audcap-transcript'])
+  w.dead = true
+  await clock.advance(250)
+  expect(w.panes).toEqual([])
+  w.stale = false
+  w.dead = false
+  await clock.advance(250)
+  expect(await band($)).toMatch(/  panel OFF  /)
 })
 
 test('a long transcript is cut to the newest lines, and stays put while scrolled up', async ($, on) => {
