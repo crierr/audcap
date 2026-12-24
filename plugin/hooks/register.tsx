@@ -226,6 +226,8 @@ async function status($: EngineInterface): Promise<AudcapStatus | null> {
   }
 }
 
+const NOT_FOUND = 'audcap not on PATH: see https://github.com/crierr/audcap#install'
+
 // Runs audcap with args; resolves its stdout, or throws with its stderr (or the spawn error).
 async function audcap($: EngineInterface, args: string[], timeoutMs = 5000) {
   const r = await $.process.run(['audcap', ...args], { timeoutMs })
@@ -251,7 +253,7 @@ async function startDetached($: EngineInterface) {
 // Start if idle, else stop: the text of /rec and the band's stop button, and a note (the full path) for the model.
 async function startStop($: EngineInterface) {
   const s = await status($)
-  if (s === null) throw new Error('audcap not on PATH: run ~/src/audcap/install.sh')
+  if (s === null) throw new Error(NOT_FOUND)
   let text: string
   let meeting: string | null = null
   if (s.recording) text = `saved ${await audcap($, ['stop'], 35_000)}${transcriptNote(s.transcript, true)}`
@@ -402,7 +404,7 @@ export const register: Register = on => {
     if (v.kind === 'missing') {
       return (
         <Box>
-          <Text dimColor>audcap not on PATH: run ~/src/audcap/install.sh</Text>
+          <Text dimColor>{NOT_FOUND}</Text>
         </Box>
       )
     }

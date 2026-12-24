@@ -212,7 +212,7 @@ test('missing binary: a hint, dropped once installed', async ($, on) => {
   const w = world(on, clock)
   w.status = null
   await start($)
-  expect(await band($)).toMatch(/install\.sh/)
+  expect(await band($)).toMatch(/github\.com\/crierr\/audcap#install/)
   w.status = { recording: false }
   await clock.advance(30_000)
   expect(await band($)).toBe('')

@@ -14,7 +14,14 @@ The user's arguments: `$ARGUMENTS` (empty means "start").
 
 ## Before anything
 
-Run `command -v audcap`. If it prints nothing, tell the user to run `~/src/audcap/install.sh` and stop.
+Run `command -v audcap`. If it prints nothing, tell the user how to install it and stop (do not install it yourself):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/crierr/audcap/main/get.sh | sh
+```
+
+It goes to `~/.local/bin`. If `~/.local/bin/audcap` is there already, that directory is only missing from their `PATH`.
+More: https://github.com/crierr/audcap#install
 
 ## Map the arguments
 
@@ -94,4 +101,4 @@ seconds). Give the user that path. Don't delete or move the recording.
 ## Afterwards
 
 Only if the user asks for a transcript or summary: use the .txt if there is one, else pass the path to a
-transcription skill such as `transcribe-azure`, or run `audcap transcribe <file>` if that can't be used.
+transcription skill if the user has one, or run `audcap transcribe <file>` if not or if that can't be used.
