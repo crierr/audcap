@@ -4,6 +4,8 @@ import CoreAudio
 import Foundation
 import Synchronization
 
+let version = "0.1.0" // the release tag without its "v"; release.sh checks that they match
+
 // MARK: - helpers
 
 let pidPath = NSTemporaryDirectory() + "audcap.pid"
@@ -157,6 +159,7 @@ func usage() -> Never {
       audcap status [--json]
       audcap stop
       audcap devices
+      audcap --version
     """, 2)
 }
 
@@ -698,5 +701,6 @@ case "langs": langsCmd(Array(argv.dropFirst()))
 case "status": if argv.count == 1 || (argv.count == 2 && argv[1] == "--json") { statusCmd(argv.count == 2) } else { usage() }
 case "stop": stopCmd()
 case "devices": devicesCmd()
+case "--version": print("audcap \(version)")
 default: usage()
 }
